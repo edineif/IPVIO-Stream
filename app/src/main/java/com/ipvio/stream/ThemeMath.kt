@@ -97,8 +97,57 @@ object ThemeMath {
         return fill to hi
     }
 
+    /** White text on the focus fill of the key look reaches at least this contrast. */
+    const val FOCUS_FILL_MIN = 5.0
+
+    /**
+     * Focus fill of the key look: the hue of [accent] at the brightness where white text reads well ([FOCUS_FILL_MIN]). Bright
+     * accents are darkened, dark ones brightened, so the focus is equally strong in every colour theme.
+     */
+    fun focusFillRgb(accent: Int): Int {
+        val (h, s0, v0) = rgbToHsv(accent)
+        var s = s0
+        var v = v0
+        fun c() = contrast(0xFFFFFF, hsv(h, s, v))
+        while (c() < FOCUS_FILL_MIN && v > 0.05f) v -= 0.01f
+        while (v < 1f && contrast(0xFFFFFF, hsv(h, s, (v + 0.01f).coerceAtMost(1f))) >= FOCUS_FILL_MIN) v = (v + 0.01f).coerceAtMost(1f)
+        while (v >= 1f && s > 0.01f && contrast(0xFFFFFF, hsv(h, s - 0.01f, v)) >= FOCUS_FILL_MIN) s -= 0.01f
+        return hsv(h, s, v)
+    }
+
     /** Dark text for very light accent colors (e.g. neon green): company color navy. */
     const val INK = 0x0B0F19
+
+    /** T-215: smallest contrast of an accent mark (icon, line, stripe, selected border) against the page (WCAG 1.4.11). */
+    const val MARK_MIN = 3.0
+
+    /**
+     * T-215: colour for accent marks on the page background [bg]: colour 1 ([fill]) while it reaches [MARK_MIN], otherwise
+     * whichever of colour 1 and colour 2 ([high]) stands out more. Fills behind text keep colour 1 (see [onAccent]).
+     */
+    fun markRgb(fill: Int, high: Int, bg: Int): Int {
+        val cf = contrast(fill, bg)
+        if (cf >= MARK_MIN) return fill
+        return if (contrast(high, bg) > cf) high else fill
+    }
+
+    /** T-396: smallest contrast of an accent surface (main button, checked box) against the page. Every built-in colour theme reaches it on every background. */
+    const val FILL_MIN = 1.75
+
+    /**
+     * T-396: colour 1 as a surface on [bg]. A freely chosen colour can be almost as dark as the page, then the main button was darker than the buttons next
+     * to it. Such a colour is lifted in its own hue (first brighter, then paler) until it stands out; every other colour is returned unchanged.
+     */
+    fun visibleFillRgb(fill: Int, bg: Int): Int {
+        if (contrast(fill, bg) >= FILL_MIN) return fill
+        val (h, s0, v0) = rgbToHsv(fill)
+        var s = s0
+        var v = v0
+        while (v < 1f && contrast(hsv(h, s, v), bg) < FILL_LIFT) v = (v + 0.01f).coerceAtMost(1f)
+        while (s > 0f && contrast(hsv(h, s, v), bg) < FILL_LIFT) s = (s - 0.01f).coerceAtLeast(0f)
+        return hsv(h, s, v)
+    }
+    private const val FILL_LIFT = 2.2
 
     /**
      * Text color on an accent surface: white as long as it is well readable (contrast >= 4), otherwise the better readable
@@ -120,11 +169,41 @@ object ThemeMath {
 
     fun hexOf(rgb: Int): String = "#" + String.format("%06X", rgb and 0xFFFFFF)
 
-    /** Scaling on focusing depending on the animation level (0 = off, 1 = subtle, 2 = normal). */
-    fun focusScale(target: Float, motion: Int): Float = when (motion) {
-        0 -> 1f
-        1 -> 1f + (target - 1f) * 0.4f
-        else -> target
+    /** T-069d: fade-in of a new screen in ms by animation level (0 = off, 1 = subtle, 2 = normal). Before: 220 and 380 ms. */
+    fun screenEnterMs(motion: Int): Int = when (motion) { 0 -> 0; 1 -> 110; else -> 160 }
+
+    /** T-093: opacity of a new screen in its first frame (before: 0, the screen was invisible until the fade had run). */
+    const val SCREEN_ENTER_FROM = 0.7f
+
+    /** T-093: share (1 … 0) of the small downward offset of a new screen at fade value [a] ([SCREEN_ENTER_FROM] … 1). */
+    fun screenEnterShift(a: Float): Float = ((1f - a) / (1f - SCREEN_ENTER_FROM)).coerceIn(0f, 1f)
+
+    /** T-069d: soft scrolling to the focused element in ms, for every animation level as before. Before: 280 ms. */
+    const val SCROLL_MS = 200
+
+    /** T-070: the same scrolling with "Weak device": short, so a slow device does not animate while the next key arrives. */
+    fun scrollMs(weak: Boolean): Int = if (weak) 120 else SCROLL_MS
+
+    /** T-069d: scrolling that keeps the focused row at its height, in ms ("Off": at once). Before: 380 ms. */
+    fun pivotScrollMs(motion: Int): Int = if (motion == 0) 1 else 260
+
+    /** T-113 (docs/DESIGN.md section 3): the largest focus scale anywhere in the app. Before: up to 1.18 per element. */
+    const val FOCUS_SCALE_MAX = 1.04f
+
+    /** T-113: duration of the focus scale and focus colour change in ms (ease out, no overshoot). */
+    const val FOCUS_MS = 160
+
+    /**
+     * Scaling on focusing depending on the animation level (0 = off, 1 = subtle, 2 = normal).
+     * T-113: the target of every element is capped at [FOCUS_SCALE_MAX], so the whole app grows by the same small step.
+     */
+    fun focusScale(target: Float, motion: Int): Float {
+        val t = target.coerceAtMost(FOCUS_SCALE_MAX)
+        return when (motion) {
+            0 -> 1f
+            1 -> 1f + (t - 1f) * 0.4f
+            else -> t
+        }
     }
 
     /**

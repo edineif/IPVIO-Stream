@@ -52,15 +52,62 @@ object SportData {
     const val KIND_CRICKET = 5
 
     /** [sport] = key of [SPORTS]; [kind] decides how the scoreboard is read. */
-    class League(val name: String, val path: String, val catName: String, val sport: String = "soccer", val kind: Int = KIND_TEAM)
+    class League(
+        val name: String, val path: String, val catName: String, val sport: String = "soccer", val kind: Int = KIND_TEAM,
+        /** T-647: [SportSourceLogic.ESPN], or one of the extra sources with its league id and logo. */
+        val source: Int = SportSourceLogic.ESPN, val dbId: String = "", val logo: String = ""
+    ) {
+        val espn: Boolean get() = source == SportSourceLogic.ESPN
+    }
 
-    /** The ten sports of the hub in display order (key, German label). */
+    /** The sports of the hub in display order (key, German label). */
     class Sport(val key: String, val label: String)
 
     val SPORTS = listOf(
         Sport("soccer", "Fußball"), Sport("basketball", "Basketball"), Sport("nfl", "NFL"), Sport("nhl", "NHL"),
         Sport("tennis", "Tennis"), Sport("f1", "Formel 1"), Sport("mlb", "MLB"), Sport("ufc", "UFC"),
-        Sport("cricket", "Cricket"), Sport("golf", "Golf")
+        Sport("cricket", "Cricket"), Sport("golf", "Golf"),
+        Sport("tabletennis", "Tischtennis"), Sport("rally", "Rallye"),
+        // T-647: sports of the extra sources
+        Sport("boxing", "Boxen"), Sport("wrestling", "Wrestling"), Sport("rugby", "Rugby"), Sport("motogp", "MotoGP"), Sport("darts", "Darts")
+    )
+
+    /**
+     * T-049c: more competitions (UK tiers and cups, more European and world competitions, WNBA, college basketball, LPGA, DP World Tour).
+     * They use the same ESPN scoreboard as the leagues above. The paths are **unverified** (not tried against the live service here);
+     * a path that does not answer simply shows no games. They start switched off (see [SportLeagues]), so nothing new is queried
+     * until the user switches a league on in Settings > Sports Hub.
+     */
+    private val EXTRA_LEAGUES = listOf(
+        League("Championship", "soccer/eng.2", "Fußball"),
+        League("League One", "soccer/eng.3", "Fußball"),
+        League("League Two", "soccer/eng.4", "Fußball"),
+        League("FA Cup", "soccer/eng.fa", "Fußball"),
+        League("EFL Cup", "soccer/eng.league_cup", "Fußball"),
+        League("Scottish Premiership", "soccer/sco.1", "Fußball"),
+        League("Scottish Championship", "soccer/sco.2", "Fußball"),
+        League("Scottish Cup", "soccer/sco.tennents", "Fußball"),
+        League("Eredivisie", "soccer/ned.1", "Fußball"),
+        League("Primeira Liga", "soccer/por.1", "Fußball"),
+        League("Süper Lig", "soccer/tur.1", "Fußball"),
+        League("Belgian Pro League", "soccer/bel.1", "Fußball"),
+        League("Conference League", "soccer/uefa.europa.conf", "Fußball"),
+        League("DFB-Pokal", "soccer/ger.dfb_pokal", "Fußball"),
+        League("Copa del Rey", "soccer/esp.copa_del_rey", "Fußball"),
+        League("Coppa Italia", "soccer/ita.coppa_italia", "Fußball"),
+        League("Coupe de France", "soccer/fra.coupe_de_france", "Fußball"),
+        League("Nations League", "soccer/uefa.nations", "Fußball"),
+        League("European Championship", "soccer/uefa.euro", "Fußball"),
+        League("World Cup", "soccer/fifa.world", "Fußball"),
+        League("Copa Libertadores", "soccer/conmebol.libertadores", "Fußball"),
+        League("NWSL", "soccer/usa.nwsl", "Fußball"),
+        League("WNBA", "basketball/wnba", "Basketball", "basketball"),
+        League("College Basketball (men)", "basketball/mens-college-basketball", "Basketball", "basketball"),
+        League("LPGA Tour", "golf/lpga", "Golf", "golf", KIND_GOLF),
+        League("DP World Tour", "golf/eur", "Golf", "golf", KIND_GOLF),
+        // Paths are UNVERIFIED (not checked against the live ESPN service): a path that does not answer shows no games.
+        League("ITTF", "table-tennis/itt", "Tischtennis", "tabletennis", KIND_TENNIS),
+        League("WRC", "racing/wrc", "Rallye", "rally", KIND_RACE)
     )
 
     val LEAGUES = listOf(
@@ -86,7 +133,12 @@ object SportData {
         League("UFC", "mma/ufc", "Kampfsport", "ufc", KIND_FIGHT),
         League("PGA Tour", "golf/pga", "Golf", "golf", KIND_GOLF),
         League("Cricket", "cricket", "Rugby & Cricket", "cricket", KIND_CRICKET)
-    )
+    ) + EXTRA_LEAGUES + SportSourceLogic.LEAGUES.map {
+        League(it.name, it.path, it.catName, it.sport, it.kind, it.source, it.dbId, it.logo)
+    }
+
+    /** Names of the leagues that start switched off. */
+    val EXTRA_NAMES: List<String> get() = EXTRA_LEAGUES.map { it.name }
 
     /** Popular competitions for the overview (shown if active). */
     val POPULAR = listOf("Premier League", "Champions League", "Bundesliga", "LaLiga", "NBA", "NFL", "NHL", "MLB")
@@ -95,13 +147,19 @@ object SportData {
     fun leagueOf(g: Game): League? = league(g.league)
     fun sportOf(g: Game): String = leagueOf(g)?.sport ?: ""
     fun kindOf(g: Game): Int = leagueOf(g)?.kind ?: KIND_TEAM
+    /** T-390: does the service list the games of [sport] by day? Tennis, racing, fights, golf and cricket: only the current events ([urlFor]). */
+    fun hasDays(sport: String): Boolean = LEAGUES.any { it.sport == sport && it.kind == KIND_TEAM }
     fun sportLabel(key: String): String = SPORTS.firstOrNull { it.key == key }?.label ?: key
 
     /** League logos as delivered by the scoreboard (path → URL). No URL is built by hand. */
-    val leagueLogos = java.util.concurrent.ConcurrentHashMap<String, String>()
+    val leagueLogos = java.util.concurrent.ConcurrentHashMap<String, String>().apply {
+        SportSourceLogic.LEAGUES.filter { it.logo.isNotBlank() }.forEach { put(it.path, it.logo) }
+    }
 
     /** Did the last fetch work? (For the hint in the sports area.) */
     @Volatile var lastOk = true
+    /** T-131: short technical reason of the last failed load ("HTTP 503", "UnknownHostException"), empty after a success. Shown in grey in the error state. */
+    @Volatile var lastError = ""
 
     private val cache = HashMap<String, Pair<Long, List<Game>>>()
 
@@ -391,6 +449,7 @@ object SportData {
      * Event sports (tennis, F1, UFC, golf, cricket) have no day parameter: their current events are filtered by day.
      */
     suspend fun fetch(l: League, ymd: String, maxAgeMs: Long = 40_000): List<Game> = withContext(Dispatchers.IO) {
+        if (!l.espn) return@withContext SportExtraSources.day(l, ymd, maxAgeMs)
         val dayParam = l.kind == KIND_TEAM
         val key = l.path + "|" + (if (dayParam) ymd else "now")
         val all = load(l, key, if (dayParam) ymd else null, maxAgeMs)
@@ -399,6 +458,7 @@ object SportData {
 
     /** Last loaded games of [l] for [ymd] regardless of their age (null = never loaded): shown at once while fresh data loads. */
     fun peek(l: League, ymd: String): List<Game>? {
+        if (!l.espn) return SportExtraSources.peek(l, ymd)
         val dayParam = l.kind == KIND_TEAM
         val key = l.path + "|" + (if (dayParam) ymd else "now")
         val all = synchronized(cache) { cache[key] }?.second ?: return null
@@ -407,37 +467,55 @@ object SportData {
 
     /** Current events of an event sport without day filter (fight card, tournament, race weekend). */
     suspend fun fetchCurrent(l: League, maxAgeMs: Long = 40_000): List<Game> = withContext(Dispatchers.IO) {
-        if (l.kind == KIND_TEAM) emptyList() else load(l, l.path + "|now", null, maxAgeMs)
+        if (l.kind == KIND_TEAM) emptyList()
+        else if (!l.espn) SportExtraSources.around(l).filter { it.state != 2 || it.start > System.currentTimeMillis() / 1000 - 7 * 86_400 }
+        else load(l, l.path + "|now", null, maxAgeMs)
     }
 
-    private fun load(l: League, key: String, ymd: String?, maxAgeMs: Long): List<Game> {
+    /** T-390: last answer and last failure per league (path), so one league that answers does not hide a service that is down. */
+    private val states = java.util.concurrent.ConcurrentHashMap<String, SportStateLogic.LeagueState>()
+    fun state(l: League): SportStateLogic.LeagueState = states[l.path] ?: SportStateLogic.LeagueState(0, 0)
+    internal fun note(l: League, ok: Boolean) {
+        val now = System.currentTimeMillis()
+        val old = state(l)
+        states[l.path] = if (ok) SportStateLogic.LeagueState(now, 0) else SportStateLogic.LeagueState(old.okAt, now)
+    }
+
+    // T-593: the notifications, the hub and the pages of a team ask for the same league and day: one request, one answer for all
+    private val flight = OneFlight<List<Game>>()
+
+    private fun stored(key: String, maxAgeMs: Long): List<Game>? =
+        synchronized(cache) { cache[key] }?.takeIf { System.currentTimeMillis() - it.first < maxAgeMs }?.second
+
+    private fun load(l: League, key: String, ymd: String?, maxAgeMs: Long): List<Game> =
+        stored(key, maxAgeMs) ?: flight.get(key) { stored(key, maxAgeMs) ?: request(l, key, ymd) }
+
+    private fun request(l: League, key: String, ymd: String?): List<Game> {
         val now = System.currentTimeMillis()
         val hit = synchronized(cache) { cache[key] }
-        if (hit != null && now - hit.first < maxAgeMs) return hit.second
         return try {
             val req = Request.Builder().url(urlFor(l, ymd)).header("User-Agent", "IPVIO-Stream").build()
             Net.withTimeouts(8, 12).newCall(req).execute().use { r ->
-                if (!r.isSuccessful) { lastOk = false; return hit?.second ?: emptyList() }
+                if (!r.isSuccessful) { note(l, false); lastOk = false; lastError = "HTTP " + r.code; return hit?.second ?: emptyList() }
                 val g = parse(r.body?.string().orEmpty(), l)
                 synchronized(cache) {
-                    if (cache.size > 300) cache.clear()
                     cache[key] = now to g
+                    if (cache.size > SportCacheLogic.MAX) SportCacheLogic.oldest(cache.mapValues { it.value.first }, SportCacheLogic.MAX).forEach { cache.remove(it) }
                 }
+                note(l, true)
                 lastOk = true
+                lastError = ""
                 g
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            note(l, false)
             lastOk = false
+            lastError = e.javaClass.simpleName
             hit?.second ?: emptyList()
         }
     }
 
-    /** Was there ever an answer for this league and day? (Distinguishes "no games" from "not reachable".) */
-    fun hasData(l: League, ymd: String): Boolean = synchronized(cache) { cache.containsKey(l.path + "|" + (if (l.kind == KIND_TEAM) ymd else "now")) }
-
     // ───────── Matching to your channels ─────────
-
-    private val GENERIC = setOf("fc", "sc", "real", "club", "city", "united", "borussia", "athletic", "atletico", "sporting", "inter", "new", "los", "san", "the")
 
     private val RX_MARKS = Regex("\\p{M}+")
     private val RX_NONALNUM = Regex("[^a-z0-9 ]")
@@ -447,50 +525,106 @@ object SportData {
         Normalizer.normalize(s.lowercase(Locale.ROOT), Normalizer.Form.NFD).replace(RX_MARKS, "")
             .replace(RX_NONALNUM, " ").replace(RX_SPACES, " ").trim()
 
-    // Channel titles are normalized again and again (every card, every recomposition): remember the result
-    private val normCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-    fun normCached(s: String): String {
-        normCache[s]?.let { return it }
-        if (normCache.size > 30_000) normCache.clear()
-        return norm(s).also { normCache[s] = it }
+    // T-101: keys and texts folded for matching only (SportMatchLogic); [norm] stays as it is for the stored favorite keys
+    private class MatchKeys(val all: List<String>, val strong: List<String>)
+    private val matchKeys = java.util.concurrent.ConcurrentHashMap<String, MatchKeys>()
+    private fun matchKeysOf(t: Team): MatchKeys = matchKeys.getOrPut(t.id + "|" + t.name + "|" + t.short) {
+        if (matchKeys.size > 5_000) matchKeys.clear()
+        MatchKeys(SportMatchLogic.keys(t.name, t.short), SportMatchLogic.strongKeys(t.name, t.short))
+    }
+    private val matchNorm = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private fun matchNormOf(s: String): String {
+        matchNorm[s]?.let { return it }
+        if (matchNorm.size > 60_000) matchNorm.clear()
+        return SportMatchLogic.norm(s).also { matchNorm[s] = it }
     }
 
-    private val keysCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
-    fun keysCached(t: Team): List<String> {
-        val k = t.id + "|" + t.name + "|" + t.short
-        return keysCache.getOrPut(k) { if (keysCache.size > 5_000) keysCache.clear(); keys(t) }
+    /**
+     * T-101: does [text] (show title and description, or a channel name) name this game? Both teams, also by their other
+     * names ("Köln" for "Cologne", "Man Utd"); with [startDiffSec] (|show start − game start|) at most
+     * [SportMatchLogic.SAME_START_SEC], one clearly named team is enough.
+     */
+    fun matchesAt(g: Game, text: String, startDiffSec: Long?): Boolean {
+        if (g.solo || g.home.name.isBlank() || g.away.name.isBlank()) return false
+        return matchesFolded(g, matchNormOf(text), startDiffSec)
     }
 
-    /** Search terms for a team: short name, full name, last and first word (if not too general). */
-    fun keys(t: Team): List<String> {
-        val out = ArrayList<String>()
-        val short = norm(t.short)
-        val full = norm(t.name)
-        out.add(short); out.add(full)
-        val last = full.split(" ").lastOrNull().orEmpty()
-        if (last.length >= 5 && last !in GENERIC) out.add(last)
-        val first = full.split(" ").firstOrNull().orEmpty()
-        if (first.length >= 5 && first !in GENERIC) out.add(first)
-        return out.filter { it.length >= 3 }.distinct()
+    /** T-322 step F: the match keys of one game, looked up once per game instead of once per show. */
+    class GameKeys(val homeAll: List<String>, val awayAll: List<String>, val homeStrong: List<String>, val awayStrong: List<String>) {
+        /** Every key the rule may use (for [GuideWordIndex.gate]). */
+        val any: List<String> get() = homeAll + awayAll + homeStrong + awayStrong
     }
 
-    fun has(text: String, key: String) = (" $text ").contains(" $key ")
+    /** The keys of [g], or null when [matchesAt] is false for every text (solo event or a team name missing). */
+    fun gameKeys(g: Game): GameKeys? {
+        if (g.solo || g.home.name.isBlank() || g.away.name.isBlank()) return null
+        val h = matchKeysOf(g.home)
+        val a = matchKeysOf(g.away)
+        return GameKeys(h.all, a.all, h.strong, a.strong)
+    }
 
-    /** Do both teams appear in the show text? Field events (F1, golf) never match by team names. */
-    fun matches(g: Game, text: String): Boolean {
-        if (g.solo) return false
-        val n = normCached(text)
-        return keysCached(g.home).any { has(n, it) } && keysCached(g.away).any { has(n, it) }
+    /** [matchesFolded] with the keys looked up already ([gameKeys]); same rule. */
+    fun matchesKeys(k: GameKeys, folded: String, startDiffSec: Long?): Boolean =
+        SportMatchLogic.matches(folded, k.homeAll, k.awayAll, k.homeStrong, k.awayStrong, startDiffSec)
+
+    /** T-322 step E: [matchesAt] for a text already folded with [SportMatchLogic.norm] (a guide show, see `SportLogic.Slot.folded`). */
+    fun matchesFolded(g: Game, folded: String, startDiffSec: Long?): Boolean {
+        if (g.solo || g.home.name.isBlank() || g.away.name.isBlank()) return false
+        val h = matchKeysOf(g.home)
+        val a = matchKeysOf(g.away)
+        return SportMatchLogic.matches(folded, h.all, a.all, h.strong, a.strong, startDiffSec)
     }
 
     private val chanCache = HashMap<String, Pair<Int, List<Item>>>()
 
-    /** Channels of [live] whose name shows this game. The result is remembered per game as long as the channel list stays the same. */
-    fun channelsFor(g: Game, live: List<Item>): List<Item> {
+    // T-322 step A: word index over the sports channel names (one list at a time: the only caller passes the sports channels)
+    @Volatile private var chanIndex: Pair<Int, SportChannelIndex>? = null
+    private val chanIndexLock = Any()
+
+    /**
+     * T-322 step A: the word index of [live], built here if needed (off the UI thread only; it folds every name once).
+     * Called in the background right after the sports channels are filtered, so the hub normally finds it ready.
+     */
+    fun prepareIndex(live: List<Item>): SportChannelIndex {
+        val sig = System.identityHashCode(live) * 31 + live.size
+        chanIndex?.let { if (it.first == sig) return it.second }
+        synchronized(chanIndexLock) {
+            chanIndex?.let { if (it.first == sig) return it.second }
+            val ts = SportPerf.now()
+            val ix = SportChannelIndex(live.map { it.title })
+            chanIndex = sig to ix
+            SportPerf.index(SportPerf.now() - ts, ix.size, ix.words)
+            return ix
+        }
+    }
+
+    /** T-336: true when the word index of [live] is built (never builds it). */
+    fun indexReady(live: List<Item>): Boolean = chanIndex?.first == System.identityHashCode(live) * 31 + live.size
+
+    /** T-593: frees what belongs to the names of an earlier channel list (word index, matches, folded names). */
+    fun dropNames() {
+        chanIndex = null
+        synchronized(chanCache) { chanCache.clear() }
+        matchNorm.clear()
+    }
+
+    /**
+     * Channels of [live] whose name shows this game. The result is remembered per game as long as the channel list stays the same.
+     * T-593: null on the UI thread while the word index is not built (it never folds and compares every name there).
+     */
+    fun channelsFor(g: Game, live: List<Item>): List<Item>? {
         val k = g.key
         val sig = System.identityHashCode(live) * 31 + live.size
         synchronized(chanCache) { chanCache[k]?.let { if (it.first == sig) return it.second } }
-        val r = live.filter { matches(g, it.title) }
+        // T-322 step A: only the channels that hold a word of both teams are checked, with the same rule (same result, same
+        // order; SportChannelIndexLogicTest). The UI thread never builds the index and does not wait for it.
+        val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        val ix = if (onMain) chanIndex?.takeIf { it.first == sig }?.second else prepareIndex(live)
+        val r = when {
+            g.solo || g.home.name.isBlank() || g.away.name.isBlank() -> emptyList()   // matchesAt is false for these
+            ix != null -> ix.matching(matchKeysOf(g.home).all, matchKeysOf(g.away).all).map { live[it] }
+            else -> return null
+        }
         synchronized(chanCache) { if (chanCache.size > 600) chanCache.clear(); chanCache[k] = sig to r }
         return r
     }
@@ -520,9 +654,9 @@ object SportFavs {
     }
 }
 
-/** Channel chosen by hand per game ("Correct channel", per profile). Key = game ID|league, value = channel ID. */
+/** Channels chosen by hand per game ("Assign channel", per profile), in the order chosen (T-490). Key = game ID|league. */
 object SportFix {
-    val map = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    val map = androidx.compose.runtime.mutableStateMapOf<String, List<String>>()
     private var inited = false
     private fun prefs(c: Context) = Profiles.sp(c, "ipvio_sportfix")
     fun key(g: SportData.Game) = g.id + "|" + g.league
@@ -530,16 +664,26 @@ object SportFix {
     fun init(c: Context) {
         if (inited) return
         inited = true
-        (prefs(c).getString("m", "") ?: "").split("\n").forEach { l ->
-            val i = l.indexOf('\t')
-            if (i > 0) map[l.substring(0, i)] = l.substring(i + 1)
-        }
+        map.putAll(SportFixLogic.parse(prefs(c).getString("m", "") ?: ""))
     }
 
-    fun set(c: Context, g: SportData.Game, chId: String?) {
+    fun ids(g: SportData.Game): List<String> = map[key(g)].orEmpty()
+
+    /** Adds the channel to the game, or removes it when it is chosen already. */
+    fun toggle(c: Context, g: SportData.Game, chId: String) {
         init(c)
-        if (chId == null) map.remove(key(g)) else map[key(g)] = chId
-        prefs(c).edit().putString("m", map.entries.joinToString("\n") { it.key + "\t" + it.value }).apply()
+        store(c, g, SportFixLogic.toggle(ids(g), chId))
+    }
+
+    /** Back to the automatic match: all chosen channels of the game go. */
+    fun clear(c: Context, g: SportData.Game) {
+        init(c)
+        store(c, g, emptyList())
+    }
+
+    private fun store(c: Context, g: SportData.Game, ids: List<String>) {
+        if (ids.isEmpty()) map.remove(key(g)) else map[key(g)] = ids
+        prefs(c).edit().putString("m", SportFixLogic.encode(map)).apply()
     }
 }
 
@@ -553,6 +697,26 @@ object SportLeagues {
         if (inited) return
         inited = true
         off.addAll((prefs(c).getString("off", "") ?: "").split("|").filter { it.isNotBlank() })
+        // T-049c: the competitions added later start switched off (once); the user switches on what they follow
+        if (prefs(c).getInt("seed", 0) < 1) {
+            SportData.EXTRA_NAMES.forEach { if (it !in off) off.add(it) }
+            prefs(c).edit().putString("off", off.joinToString("|")).putInt("seed", 1).apply()
+        }
+        // T-647: the leagues of the extra sources start switched off too (once)
+        if (prefs(c).getInt("seed", 0) < 2) {
+            SportSourceLogic.LEAGUES.forEach { if (it.name !in off) off.add(it.name) }
+            prefs(c).edit().putString("off", off.joinToString("|")).putInt("seed", 2).apply()
+        }
+    }
+
+    /** Switch all leagues of one sport on or off at once (Settings > Sports Hub). */
+    fun setSport(c: Context, sport: String, on: Boolean) {
+        init(c)
+        // T-647: switching a sport on leaves the extra sources off where ESPN has leagues of it
+        val all = SportData.LEAGUES.filter { it.sport == sport }
+        val names = (if (on) all.filter { it.espn }.ifEmpty { all } else all).map { it.name }
+        if (on) off.removeAll(names.toSet()) else names.forEach { if (it !in off) off.add(it) }
+        prefs(c).edit().putString("off", off.joinToString("|")).apply()
     }
 
     fun on(l: SportData.League) = l.name !in off

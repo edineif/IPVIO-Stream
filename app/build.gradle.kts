@@ -28,7 +28,8 @@ val hasKeystore = listOf("storeFile", "storePassword", "keyAlias", "keyPassword"
 android {
     namespace = "com.ipvio.stream"
     compileSdk {
-        version = release(37)
+        // Compose 1.13 (BOM 2026.12.00) needs API 37.1 or newer to compile; targetSdk and minSdk stay as they are.
+        version = release(37) { minorApiLevel = 1 }
     }
 
     defaultConfig {
@@ -36,8 +37,8 @@ android {
         minSdk = 24
         targetSdk = 37
         // Raise both for every release; the GitHub release tag must match versionName (e.g. tag "v1.1").
-        versionCode = 7
-        versionName = "1.4.2"
+        versionCode = 25
+        versionName = "1.6"
         // Name under the icon; the debug build overrides it (see buildTypes)
         manifestPlaceholders["appLabel"] = "IPVIO Stream"
 
@@ -45,6 +46,8 @@ android {
         buildConfigField("String", "OMDB_KEY", "\"${secret("OMDB_KEY")}\"")
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${secretId("GOOGLE_CLIENT_ID")}\"")
         buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"${secretId("GOOGLE_CLIENT_SECRET")}\"")
+        // Trakt API application (T-031, PKCE: no client secret is issued): empty until set in secrets.properties or as an environment variable
+        buildConfigField("String", "TRAKT_CLIENT_ID", "\"${secretId("TRAKT_CLIENT_ID")}\"")
     }
 
     signingConfigs {
@@ -77,6 +80,21 @@ android {
                 enable = true
             }
         }
+        // T-318a: local measurement build. Optimized like the release (R8, not debuggable, baseline profile used), but signed with
+        // the debug key and with the test app ID, so it installs next to the normal app and over the debug test app of the same CI
+        // run (same debug key). BuildConfig.DEBUG is false, so it behaves like the app for users (database mode only for lists too
+        // big for memory, no main-thread database guard); only the test hooks accept it (TestBuildLogic: automatic device test,
+        // load profile, billboard mask). Used to measure the real start time; never published as a release.
+        create("bench") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".test"
+            manifestPlaceholders["appLabel"] = "IPVIO Stream"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            optimization {
+                enable = true
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -93,7 +111,7 @@ android {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
@@ -103,8 +121,13 @@ dependencies {
     // MPEG-DASH (.mpd) streams; without it Media3 throws IllegalStateException when such a stream is opened
     implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
+    // MetadataRetriever: reads the tracks of a stream from its header for the detail page (MediaProbe.kt, T-033)
+    implementation("androidx.media3:media3-inspector:1.11.1")
     // Software audio decoder (AC3/E-AC3/DTS ...) for headphones/Bluetooth, see SoftAudio.kt. GPL-3.0 – the reason the app is GPL-3.0.
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
+
+    // T-049e: VPN with WireGuard (official tunnel library, Apache-2.0; runs the Go backend and the VpnService). See AppVpn.kt
+    implementation("com.wireguard.android:tunnel:1.0.20260102")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
@@ -114,5 +137,5 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // Real JSON implementation for JVM unit tests (the Android android.jar only has stubs that throw).
     // Needed by ListImportLogic.parseTrakt, which swallows the stub exception and returns an empty list.
-    testImplementation("org.json:json:20250517")
+    testImplementation("org.json:json:20261213")
 }

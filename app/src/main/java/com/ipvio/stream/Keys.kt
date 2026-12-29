@@ -1,5 +1,8 @@
 package com.ipvio.stream
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,7 +41,10 @@ private fun Modifier.longOkKeys(onMenu: () -> Unit, onLong: () -> Unit): Modifie
     val scope = rememberCoroutineScope()
     return this.onPreviewKeyEvent { e ->
         when {
-            e.key == Key.Menu && e.type == KeyEventType.KeyDown -> { onMenu(); true }
+            e.key == Key.Menu && e.type == KeyEventType.KeyDown -> {
+                if (MenuKeyLogic.acts(e.nativeKeyEvent.repeatCount)) onMenu()
+                true   // the repeats of a held key are used up here (T-590)
+            }
             e.key == Key.DirectionCenter && e.type == KeyEventType.KeyDown -> {
                 if (e.nativeKeyEvent.repeatCount == 0) {
                     // New press: also clears a state left over when the release went to another element
@@ -66,3 +72,18 @@ fun Modifier.favKeys(onFav: () -> Unit): Modifier = longOkKeys(onFav, onFav)
  */
 @Composable
 fun Modifier.menuKeys(onMenu: () -> Unit, onLong: () -> Unit): Modifier = longOkKeys(onMenu, onLong)
+
+/**
+ * T-224a: tap and long press for touch, the touch twin of [favKeys] and [menuKeys]. Use it in place of `clickable(onClick)`
+ * on an element that also has [favKeys] or [menuKeys], and pass the same action as [onLong]:
+ *
+ * `Modifier.favKeys { toggle() }.tapOrHold(onLong = { toggle() }, onClick = open)`
+ *
+ * On tablet and phone a long press runs [onLong] (`combinedClickable`). On TV, or when [onLong] is null, it is a plain
+ * `clickable(onClick)`, exactly as before: the long OK there stays with [favKeys] and [menuKeys].
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Modifier.tapOrHold(onLong: (() -> Unit)?, onClick: () -> Unit): Modifier =
+    if (onLong != null && isTouch()) this.combinedClickable(onClick = onClick, onLongClick = onLong)
+    else this.clickable(onClick = onClick)

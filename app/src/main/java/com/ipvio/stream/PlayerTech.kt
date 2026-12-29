@@ -1,10 +1,8 @@
 package com.ipvio.stream
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -13,7 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -26,11 +23,22 @@ import kotlinx.coroutines.delay
 fun BoxScope.PTechOverlay(player: ExoPlayer) {
     var lines by remember { mutableStateOf(listOf("…")) }
     LaunchedEffect(player) {
+        val samples = ArrayList<Pair<Long, Long>>()
         while (true) {
             val out = ArrayList<String>()
             val vf = player.videoFormat
+            // T-239: measured rate for streams that do not announce one (typical live TS)
+            val dc0 = player.videoDecoderCounters
+            if (dc0 != null && player.playbackState == androidx.media3.common.Player.STATE_READY && player.isPlaying) {
+                dc0.ensureUpdated()
+                val n = dc0.renderedOutputBufferCount.toLong()
+                if (samples.isNotEmpty() && n < samples.last().first) samples.clear()
+                samples.add(n to android.os.SystemClock.elapsedRealtime())
+                while (samples.size > 4) samples.removeAt(0)
+            } else samples.clear()
+            val measured = FpsMeasure.measure(samples)
             if (vf != null) {
-                out.add("Video: " + codecName(vf.sampleMimeType).ifBlank { vf.sampleMimeType ?: "?" } + "  " + vf.width + "×" + vf.height + "  " + TechText.fps(vf.frameRate) + " fps")
+                out.add("Video: " + codecName(vf.sampleMimeType).ifBlank { vf.sampleMimeType ?: "?" } + "  " + vf.width + "×" + vf.height + "  " + TechText.fpsOrMeasured(vf.frameRate, measured) + " fps")
                 val br = if (vf.averageBitrate > 0) vf.averageBitrate else vf.bitrate
                 if (br > 0) out.add("Video-Rate (laut Datei): " + TechText.kbps(br))
             } else out.add("Video: –")
@@ -47,8 +55,8 @@ fun BoxScope.PTechOverlay(player: ExoPlayer) {
         }
     }
     Column(
-        Modifier.align(Alignment.TopStart).padding(16.dp).clip(RoundedCornerShape(10.dp))
-            .background(Color(0xB3000000)).padding(horizontal = 14.dp, vertical = 10.dp)
+        Modifier.align(Alignment.TopStart).padding(16.dp).playerSurface(DS.RadiusKey)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         lines.forEach { androidx.compose.foundation.text.BasicText(Lang.tr(it), style = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 14.sp, fontFamily = FontFamily.Monospace)) }
     }

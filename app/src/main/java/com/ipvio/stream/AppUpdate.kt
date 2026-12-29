@@ -30,7 +30,7 @@ data class UpdateInfo(
  * "Update available" in the bell at the top right and installs on a button press. Android always asks once
  * (for apps outside the Play Store it does not work entirely without confirmation).
  *
- * A custom address (Settings > About) still works: either a GitHub API address
+ * A custom address (Settings > Updates) still works: either a GitHub API address
  * (https://api.github.com/repos/NAME/REPO/releases/latest) or a small JSON file
  * {"versionCode": 2, "versionName": "1.1", "apk": "ipvio.apk", "sha256": "(optional)", "notes": "What's new"}.
  *
@@ -43,10 +43,10 @@ data class UpdateInfo(
  */
 object AppUpdate {
     /** Built-in fallback address: the GitHub API of the latest release of the project. */
-    const val DEFAULT_URL = "https://api.github.com/repos/Emrodev/IPVIO-Stream/releases/latest"
+    const val DEFAULT_URL = "https://api.github.com/repos/edineif/IPVIO-Stream/releases/latest"
 
     /** Built-in primary address: `update.json` attached to the latest release (T-015). */
-    const val PRIMARY_URL = "https://github.com/Emrodev/IPVIO-Stream/releases/latest/download/update.json"
+    const val PRIMARY_URL = "https://github.com/edineif/IPVIO-Stream/releases/latest/download/update.json"
 
     /** Found update (for the bell), null = none known. */
     var available by mutableStateOf<UpdateInfo?>(null)
@@ -54,6 +54,8 @@ object AppUpdate {
 
     /** "Später" tapped in the start dialog: stays hidden until the app is started again. */
     var promptDismissed by mutableStateOf(false)
+    /** T-175 (#255): true while a channel, movie or episode is open in the player; the start dialog waits until it is closed. */
+    var playbackActive by mutableStateOf(false)
 
     private fun prefs(c: Context) = c.getSharedPreferences("ipvio_upd", Context.MODE_PRIVATE)
     fun url(c: Context) = prefs(c).getString("url", "").orEmpty().ifBlank { DEFAULT_URL }
@@ -148,6 +150,7 @@ object AppUpdate {
      * At most every 10 minutes, so quick restarts do not use up GitHub's request limit. Errors stay invisible.
      */
     suspend fun startCheck(c: Context) {
+        withContext(Dispatchers.IO) { runCatching { dropInstalledDownload(c) } }
         if (!auto(c)) return
         val now = System.currentTimeMillis()
         val last = prefs(c).getLong("last_start", 0L)
@@ -155,6 +158,21 @@ object AppUpdate {
         prefs(c).edit().putLong("last_start", now).apply()
         check(c)
     }
+
+    /**
+     * T-602: the downloaded update goes once it is installed (or older than the app). Only the app's own file; one that cannot be
+     * read (a broken download) or is newer stays, the next download replaces it.
+     */
+    private fun dropInstalledDownload(c: Context) {
+        val f = downloadFile(c)
+        if (!f.isFile) return
+        val pi = c.packageManager.getPackageArchiveInfo(f.path, 0) ?: return
+        if (pi.packageName != c.packageName) return
+        val code = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+        if (UpdateCacheLogic.done(code, currentCode(c))) f.delete()
+    }
+
+    private fun downloadFile(c: Context) = File(c.cacheDir, "updates/ipvio-update.apk")
 
     private fun remember(c: Context, u: UpdateInfo?) {
         val e = prefs(c).edit()
@@ -188,7 +206,7 @@ object AppUpdate {
                 if (problem != null) {
                     f.delete()
                     status(problem)
-                } else status(if (install(c, f)) "Installation gestartet" else "Erlaube der App einmal „Apps installieren“ und tippe dann erneut.")
+                } else status(UpdateLogic.installStatus(install(c, f)))
             }
             .onFailure { status(it.message ?: "Fehler") }
     }
@@ -199,8 +217,8 @@ object AppUpdate {
     /** Downloads the APK into the cache; [onProgress] delivers percent (0..100) or -1 for unknown size. */
     suspend fun download(c: Context, info: UpdateInfo, onProgress: (Int) -> Unit): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val dir = File(c.cacheDir, "updates").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
-            val out = File(dir, "ipvio-update.apk")
+            val out = downloadFile(c)
+            out.parentFile?.apply { mkdirs(); listFiles()?.forEach { it.delete() } }
             val client = Net.withTimeouts(15, 60)
             client.newCall(Request.Builder().url(info.apkUrl).header("User-Agent", "IPVIO Stream").build()).execute().use { r ->
                 if (!r.isSuccessful) error("Fehler ${r.code}")
@@ -231,20 +249,30 @@ object AppUpdate {
         }
     }
 
-    /** Opens the system installer. If the "Apps from unknown sources" permission is missing, its setting opens instead. */
-    fun install(c: Context, apk: File): Boolean {
-        if (android.os.Build.VERSION.SDK_INT >= 26 && !c.packageManager.canRequestPackageInstalls()) {
-            runCatching {
+    /**
+     * Opens the system installer. If the "Apps from unknown sources" permission is missing, its setting opens instead.
+     * T-180: the result says which of the three happened; the values are also written to the log (tag IPVIO-UPD), because
+     * some TV boxes report the permission as missing although the switch looks on (issue #204, unverified).
+     */
+    fun install(c: Context, apk: File): UpdateLogic.InstallResult {
+        val can = android.os.Build.VERSION.SDK_INT < 26 || c.packageManager.canRequestPackageInstalls()
+        var settingsOpened = false
+        var launched = false
+        if (!can) {
+            settingsOpened = runCatching {
                 c.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-            return false
+            }.isSuccess
+        } else {
+            launched = runCatching {
+                val uri = FileProvider.getUriForFile(c, c.packageName + ".fileprovider", apk)
+                c.startActivity(
+                    Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure { android.util.Log.w("IPVIO-UPD", "installer launch failed: " + it) }.isSuccess
         }
-        val uri = FileProvider.getUriForFile(c, c.packageName + ".fileprovider", apk)
-        return runCatching {
-            c.startActivity(
-                Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }.isSuccess
+        val r = UpdateLogic.installResult(can, launched, settingsOpened)
+        android.util.Log.i("IPVIO-UPD", "install: canRequestPackageInstalls=$can, API ${android.os.Build.VERSION.SDK_INT}, result=$r")
+        return r
     }
 }

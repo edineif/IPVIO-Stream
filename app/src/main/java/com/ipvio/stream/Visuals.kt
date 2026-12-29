@@ -1,5 +1,6 @@
 package com.ipvio.stream
 
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -45,8 +44,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 
 // ---------------------------------------------------------------------------------------------------------- Placeholders
 
+private val NOT_WORD = Regex("""[^\p{L}\p{N} ]""")
+
 private fun initialsOf(title: String): String {
-    val words = title.replace(Regex("""[^\p{L}\p{N} ]"""), " ").split(' ').filter { it.isNotBlank() }
+    val words = title.replace(NOT_WORD, " ").split(' ').filter { it.isNotBlank() }
     return when {
         words.isEmpty() -> "?"
         words.size == 1 -> words[0].take(2).uppercase()
@@ -64,7 +65,8 @@ private fun iconOf(k: Kind) = when (k) { Kind.LIVE -> AIcon.Live; Kind.SERIES ->
 fun ArtPlaceholder(item: Item, modifier: Modifier = Modifier, showTitle: Boolean = true) {
     // Round 17c: slim (without BoxWithConstraints, which was expensive in long rows); fixed, small sizes
     val base = colorFor(item)
-    Box(modifier.background(Brush.linearGradient(listOf(lerp(base, Color.Black, 0.15f), lerp(Look.bg, base, 0.22f), Look.bg)))) {
+    // Weak device: one plain colour instead of a gradient per card
+    Box(modifier.then(if (DevicePerf.reduceVisuals) Modifier.background(lerp(Look.bg, base, 0.45f)) else Modifier.background(Brush.linearGradient(listOf(lerp(base, Color.Black, 0.15f), lerp(Look.bg, base, 0.22f), Look.bg))))) {
         Text(
             raw = true, text = initialsOf(item.title), color = Color.White.copy(alpha = 0.14f), fontSize = spx(54),
             fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.align(Alignment.Center)
@@ -87,11 +89,13 @@ fun ArtPlaceholder(item: Item, modifier: Modifier = Modifier, showTitle: Boolean
 @Composable
 fun Modifier.screenEnter(key: Any? = Unit): Modifier {
     if (Look.motion == 0) return this
-    val a = remember(key) { Animatable(0f) }
-    LaunchedEffect(key) { a.animateTo(1f, tween(if (Look.motion == 1) 220 else 380, easing = FastOutSlowInEasing)) }
+    // T-093: the new screen is visible from its first frame (before: it started fully transparent, so a screen change
+    // looked delayed by the length of the fade); only a short, light settle remains
+    val a = remember(key) { Animatable(ThemeMath.SCREEN_ENTER_FROM) }
+    LaunchedEffect(key) { a.animateTo(1f, tween(ThemeMath.screenEnterMs(Look.motion), easing = FastOutSlowInEasing)) }
     return this.graphicsLayer {
         alpha = a.value
-        translationY = (1f - a.value) * 18.dp.toPx()
+        translationY = ThemeMath.screenEnterShift(a.value) * 8.dp.toPx()
         compositingStrategy = CompositingStrategy.ModulateAlpha
     }
 }
@@ -103,7 +107,8 @@ class Pulse(private val anim: Animatable<Float, androidx.compose.animation.core.
         if (Look.motion == 0) return
         scope.launch {
             anim.snapTo(0.93f)
-            anim.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium))
+            // T-113: back to full size without bouncing (docs/DESIGN.md section 3: no overshoot). Before: damping 0.45
+            anim.animateTo(1f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
         }
     }
 }
@@ -117,6 +122,18 @@ fun rememberPulse(): Pulse {
 
 // ---------------------------------------------------------------------------------------------------------- Empty/error state
 
+/** T-124: dashed outline of a poster (empty states). T-377: internal, also the placeholders of the Discover welcome posters. */
+internal fun Modifier.ghostOutline(): Modifier = this.drawBehind {
+    val sw = DS.Line.toPx()
+    val r = DS.RadiusCard.toPx()
+    drawRoundRect(
+        Color.White.copy(alpha = 0.22f), topLeft = androidx.compose.ui.geometry.Offset(sw / 2, sw / 2),
+        size = androidx.compose.ui.geometry.Size(size.width - sw, size.height - sw),
+        cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r),
+        style = androidx.compose.ui.graphics.drawscope.Stroke(sw * 2, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(sw * 8, sw * 6)))
+    )
+}
+
 /** Empty or faulty area: icon, title, explanation and (optionally) an action that helps further. */
 @Composable
 fun EmptyState(
@@ -127,11 +144,15 @@ fun EmptyState(
         modifier.widthIn(max = dpx(760)).padding(dpx(24)),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(dpx(14))
     ) {
-        Box(
-            Modifier.size(dpx(84)).clip(RoundedCornerShape(50))
-                .background(Brush.radialGradient(listOf(Accent1.copy(alpha = 0.28f), Color.Transparent))),
-            contentAlignment = Alignment.Center
-        ) { AppIcon(icon, Accent2, size = dpx(40)) }
+        // T-124 (DESIGN.md 4.5): ghost posters (dashed outlines) with the icon in the middle one, no glow
+        Row(horizontalArrangement = Arrangement.spacedBy(dpx(14)), verticalAlignment = Alignment.CenterVertically) {
+            repeat(3) { i ->
+                Box(
+                    Modifier.size(dpx(70), dpx(105)).ghostOutline(),
+                    contentAlignment = Alignment.Center
+                ) { if (i == 1) AppIcon(icon, Accent2, size = dpx(36)) }
+            }
+        }
         Text(title, color = Tok.TextHi, fontSize = spx(30), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Text(text, color = Tok.TextLow, fontSize = spx(19), lineHeight = spx(27), textAlign = TextAlign.Center)
         if (action != null && onAction != null) Row(Modifier.padding(top = dpx(8))) {

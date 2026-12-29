@@ -33,57 +33,61 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Settings > Storage > Google Drive (W-010): sign in with a code, back up this device, restore from any device.
- * Restoring is always manual: pick a backup, see what it contains, choose the categories, confirm.
- * Texts are German source texts, translated through DictN.
+ * Settings > Backup > Google Drive tab (W-010, T-376b): sign in with a code, back up this device with one button, restore from
+ * any device. Restoring is always manual: pick a backup, see what it contains, choose the categories, confirm.
+ * Texts are German source texts, translated through DictN and DictT376.
  */
 @Composable
-internal fun DriveSection(ctx: Context) {
+internal fun DriveTab(ctx: Context) {
     val scope = rememberCoroutineScope()
     remember { DriveSync.init(ctx); 0 }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
-    SectionTitle("Google Drive")
     Hint("Gleicht Favoriten, Verlauf und Einstellungen zwischen deinen Geräten ab. Die App legt in deinem Google Drive den Ordner „IPVIO Stream Sync“ an und sieht nur diesen Ordner, sonst nichts.")
 
     if (!DriveSync.connected) {
         DriveConnect(ctx) { status = it }
     } else {
         var pass by remember { mutableStateOf(DriveSync.passphrase(ctx).orEmpty()) }
-        var withPl by remember { mutableStateOf(pass.isNotEmpty()) }
         var remotes by remember { mutableStateOf<List<DriveSync.Remote>?>(null) }
+        var asking by remember { mutableStateOf(false) }
+        val validPass = SyncLogic.validPassphrase(pass)
 
-        ToggleRow(
-            "Playlists und API-Schlüssel mitsichern",
-            "Verschlüsselt mit deinem Sync-Passwort. Ohne das Passwort kann niemand sie lesen, auch Google nicht.",
-            withPl
-        ) { withPl = it }
-        if (withPl) {
-            Field(pass, { pass = it.take(64) }, "Sync-Passwort (mindestens 8 Zeichen)", Modifier.widthIn(max = 760.dp), password = true,
+        // T-376b: what a backup contains, then the sync password and the one backup button
+        SettingBox {
+            Text(BackupFlowLogic.driveStatusLine(validPass), color = Muted, fontSize = 15.sp, modifier = Modifier.widthIn(max = 680.dp))
+            Field(pass, { pass = it.take(64); asking = false }, "Sync-Passwort (mindestens 8 Zeichen)", Modifier.widthIn(max = 760.dp), password = true,
                 onDone = { if (SyncLogic.validPassphrase(pass)) DriveSync.savePassphrase(ctx, pass) })
             Hint("Auf allen Geräten das gleiche Passwort verwenden. Auf dem Fire TV kannst du auch mit der Fire-TV-App am Handy tippen. Vergisst du es, lassen sich die Playlists aus Drive nicht mehr lesen.")
-        }
 
-        if (DriveSync.lastBackup > 0) {
-            val s = DriveSync.lastBackup / 1000
-            Text("Letzte Sicherung von diesem Gerät: " + dayLabel(s) + " " + hhmm(s), color = Muted, fontSize = 15.sp)
+            if (DriveSync.lastBackup > 0) {
+                val s = DriveSync.lastBackup / 1000
+                Text("Letzte Sicherung von diesem Gerät: " + dayLabel(s) + " " + hhmm(s), color = Muted, fontSize = 15.sp)
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        fun upload(p: String?) {
+            if (busy) return
+            busy = true
+            asking = false
+            status = "Sichern …"
+            scope.launch {
+                if (p != null) DriveSync.savePassphrase(ctx, p)
+                val t = withContext(Dispatchers.IO) { Backup.exportSync(ctx, p) }
+                status = if (t == null) "Sicherung fehlgeschlagen."
+                else DriveSync.upload(ctx, t).fold({ "In Google Drive gesichert." }, { driveError(it) })
+                busy = false
+            }
+        }
+        PillRow {
             PillButton("Jetzt in Drive sichern") {
                 if (busy) return@PillButton
-                if (withPl && !SyncLogic.validPassphrase(pass)) { status = "Das Sync-Passwort braucht mindestens 8 Zeichen."; return@PillButton }
-                busy = true
-                status = "Sichern …"
-                scope.launch {
-                    if (withPl) DriveSync.savePassphrase(ctx, pass)
-                    val t = withContext(Dispatchers.IO) { Backup.exportSync(ctx, if (withPl) pass else null) }
-                    status = if (t == null) "Sicherung fehlgeschlagen."
-                    else DriveSync.upload(ctx, t).fold({ "In Google Drive gesichert." }, { driveError(it) })
-                    busy = false
+                when (BackupFlowLogic.backupNow(validPass)) {
+                    BackupFlowLogic.BackupNow.WITH_PLAYLISTS -> upload(pass)
+                    BackupFlowLogic.BackupNow.ASK -> asking = true
                 }
             }
-            PillButton("Sicherungen in Drive anzeigen") {
+            PillButton("Von Google Drive wiederherstellen") {
                 if (busy) return@PillButton
                 busy = true
                 status = "Laden …"
@@ -94,9 +98,54 @@ internal fun DriveSection(ctx: Context) {
                 }
             }
         }
-        remotes?.takeIf { it.isNotEmpty() }?.let { list ->
-            DriveRestore(ctx, list, pass) { status = it }
+        // Q3 (a): no valid sync password yet, so ask once: with playlists (needs the password above) or without
+        if (asking) SettingBox {
+            Hint("Für die Playlists brauchst du ein Sync-Passwort (mindestens 8 Zeichen). Gib es oben ein oder sichere ohne Playlists.")
+            PillRow {
+                PillButton("Mit Playlists sichern") {
+                    if (SyncLogic.validPassphrase(pass)) upload(pass)
+                    else status = "Das Sync-Passwort braucht mindestens 8 Zeichen."
+                }
+                PillButton("Ohne Playlists sichern") { upload(null) }
+            }
         }
+        remotes?.takeIf { it.isNotEmpty() }?.let { list ->
+            DriveRestore(ctx, list, if (validPass) pass else "") { status = it }
+        }
+
+        // Live sync: favorites and history follow this device without a button, only when switched on here
+        var liveOn by remember { mutableStateOf(LiveSync.isOn(ctx)) }
+        var liveFav by remember { mutableStateOf(LiveSync.favoritesOn(ctx)) }
+        var liveHist by remember { mutableStateOf(LiveSync.historyOn(ctx)) }
+        // English for now (not yet in the translation dictionaries)
+        ToggleRow(
+            "Live sync",
+            "Syncs favorites and history with your other devices automatically whenever something changes. Switch it on separately on each device.",
+            liveOn
+        ) { liveOn = it; LiveSync.setSwitches(ctx, it, liveFav, liveHist) }
+        if (liveOn) {
+            ToggleRow("Favorites and lists", null, liveFav) { liveFav = it; LiveSync.setSwitches(ctx, liveOn, it, liveHist) }
+            ToggleRow("History and continue watching", null, liveHist) { liveHist = it; LiveSync.setSwitches(ctx, liveOn, liveFav, it) }
+            val at = LiveSync.lastOk
+            Text(
+                if (at > 0) "Last synced: " + dayLabel(at / 1000) + " " + hhmm(at / 1000)
+                else "Not synced yet.",
+                color = Muted, fontSize = 15.sp
+            )
+            if (LiveSync.lastError.isNotEmpty()) Text(raw = true, text = Lang.tr("Letzter Fehler") + ": " + LiveSync.lastError, color = Muted, fontSize = 15.sp)
+        }
+        // #279: the daily backup in the background (off by default)
+        var autoOn by remember { mutableStateOf(DriveSync.autoBackup(ctx)) }
+        ToggleRow(
+            "Täglich automatisch sichern",
+            "Sichert einmal am Tag im Hintergrund in Google Drive, nur im WLAN oder LAN, nicht im Mobilfunk. Mit Sync-Passwort werden auch Playlists mitgesichert. Das Sync-Passwort wird dafür auf diesem Gerät gespeichert.",
+            autoOn
+        ) {
+            autoOn = it
+            DriveSync.setAutoBackup(ctx, it)
+            DriveAutoBackup.apply(ctx)
+        }
+        if (autoOn && DriveSync.autoError(ctx).isNotEmpty()) Text(raw = true, text = Lang.tr("Letzter Fehler") + ": " + DriveSync.autoError(ctx), color = Muted, fontSize = 15.sp)
         ConfirmPill("Von Google trennen") {
             DriveSync.disconnect(ctx)
             remotes = null
@@ -107,23 +156,10 @@ internal fun DriveSection(ctx: Context) {
     StatusLine(status)
 }
 
-/**
- * Message under the buttons. The settings page only scrolls to the focused button, so a text below it would stay
- * outside the screen on TV ("nothing happens"): every new message scrolls itself into view.
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun StatusLine(text: String) {
-    if (text.isBlank()) return
-    val req = remember { BringIntoViewRequester() }
-    LaunchedEffect(text) { runCatching { req.bringIntoView() } }
-    Text(text, color = Accent2, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.bringIntoViewRequester(req))
-}
-
 /** Sign-in: code and QR code for google.com/device; waits in the background until the user agreed on the phone. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DriveConnect(ctx: Context, onStatus: (String) -> Unit) {
+internal fun DriveConnect(ctx: Context, onStatus: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf<DriveSync.DeviceCode?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -158,14 +194,14 @@ private fun DriveConnect(ctx: Context, onStatus: (String) -> Unit) {
             runCatching { req.bringIntoView() }
         }
         Column(
-            Modifier.bringIntoViewRequester(req).clip(RoundedCornerShape(DS.RadiusM)).background(Color(0x14FFFFFF)).padding(16.dp),
+            Modifier.bringIntoViewRequester(req).settingsPanel().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("Am Handy öffnen und den Code eingeben:", color = Muted, fontSize = 15.sp)
             Text(c.url.removePrefix("https://"), color = Accent2, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, raw = true)
             QrWithLabel(c.url)
             Text(c.user, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, raw = true)
-            Text("Warte auf die Bestätigung am Handy …", color = Muted, fontSize = 14.sp)
+            Text("Warte auf die Bestätigung am Handy …", color = Muted, fontSize = 15.sp)
             PillButton("Abbrechen", Modifier.focusRequester(cancelFocus)) { job?.cancel(); code = null; onStatus("") }
         }
     }
@@ -173,7 +209,7 @@ private fun DriveConnect(ctx: Context, onStatus: (String) -> Unit) {
 
 /** Pick a backup, see its content, choose the categories and restore (with safety copy, see [Backup.restoreText]). */
 @Composable
-private fun DriveRestore(ctx: Context, list: List<DriveSync.Remote>, pass: String, onStatus: (String) -> Unit) {
+internal fun DriveRestore(ctx: Context, list: List<DriveSync.Remote>, pass: String, onStatus: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var picked by remember { mutableStateOf<DriveSync.Remote?>(null) }
     var text by remember { mutableStateOf<String?>(null) }
@@ -183,6 +219,9 @@ private fun DriveRestore(ctx: Context, list: List<DriveSync.Remote>, pass: Strin
     var sett by remember { mutableStateOf(true) }
     var pl by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    // T-376b (F4): own password field when the chosen backup has encrypted playlists and no working password is known
+    var entered by remember { mutableStateOf("") }
+    var wrongOnce by remember { mutableStateOf(false) }
 
     Text("Sicherung zum Wiederherstellen wählen:", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     for (r in list) {
@@ -193,7 +232,7 @@ private fun DriveRestore(ctx: Context, list: List<DriveSync.Remote>, pass: Strin
         PillButton(label, raw = true, light = picked?.id == r.id) {
             if (busy) return@PillButton
             busy = true
-            picked = r; text = null; sum = null
+            picked = r; text = null; sum = null; wrongOnce = false
             onStatus("Laden …")
             scope.launch {
                 DriveSync.download(ctx, r).onSuccess { t ->
@@ -216,20 +255,21 @@ private fun DriveRestore(ctx: Context, list: List<DriveSync.Remote>, pass: Strin
     val su = sum ?: return
     val t = text ?: return
     Column(
-        Modifier.clip(RoundedCornerShape(DS.RadiusM)).background(Color(0x14FFFFFF)).padding(16.dp),
+        Modifier.settingsPanel().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text("Inhalt der Sicherung", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        if (su.appVersion != null) Text("App-Version " + su.appVersion, color = Muted, fontSize = 14.sp)
-        Text("Profile: " + su.profiles, color = Muted, fontSize = 14.sp)
-        Text("Favoriten: " + su.favorites, color = Muted, fontSize = 14.sp)
+        if (su.appVersion != null) Text("App-Version " + su.appVersion, color = Muted, fontSize = 15.sp)
+        Text("Profile: " + su.profiles, color = Muted, fontSize = 15.sp)
+        Text("Favoriten: " + su.favorites, color = Muted, fontSize = 15.sp)
         Text(
             when {
                 su.hasSecure -> "Enthält Playlists und API-Schlüssel (verschlüsselt)."
                 su.hasPlainPlaylists -> "Enthält Playlists."
                 else -> "Ohne Playlists."
-            }, color = Muted, fontSize = 14.sp
+            }, color = Muted, fontSize = 15.sp
         )
+        BackupFlowLogic.noPlaylistsLine(su.hasSecure, su.hasPlainPlaylists)?.let { Hint(it) }
         if (SyncLogic.Category.FAVORITES in su.categories)
             ToggleRow("Favoriten und Listen", null, fav) { fav = it }
         if (SyncLogic.Category.HISTORY in su.categories)
@@ -238,6 +278,10 @@ private fun DriveRestore(ctx: Context, list: List<DriveSync.Remote>, pass: Strin
             ToggleRow("Einstellungen, Profile und Ausblendungen", null, sett) { sett = it }
         if (su.hasSecure || su.hasPlainPlaylists)
             ToggleRow("Playlists ergänzen", "Vorhandene Playlists bleiben. Fehlende API-Schlüssel werden eingetragen.", pl) { pl = it }
+        if (BackupFlowLogic.restoreNeedsPassword(su.hasSecure, SyncLogic.validPassphrase(pass), wrongOnce) && pl) {
+            Hint("Diese Sicherung enthält verschlüsselte Playlists. Gib das Sync-Passwort ein, das beim Sichern galt.")
+            Field(entered, { entered = it.take(64) }, "Sync-Passwort (mindestens 8 Zeichen)", Modifier.widthIn(max = 760.dp), password = true)
+        }
         Hint("Die gewählten Bereiche werden auf diesem Gerät ersetzt. Vorher legt die App automatisch eine Sicherung an, die du mit „Letzte Wiederherstellung rückgängig“ zurückholen kannst. Die Jugendschutz-PIN bleibt auf diesem Gerät. Danach startet die App neu.")
         ConfirmPill("Wiederherstellen") {
             if (busy) return@ConfirmPill
@@ -247,23 +291,22 @@ private fun DriveRestore(ctx: Context, list: List<DriveSync.Remote>, pass: Strin
                 if (sett) add(SyncLogic.Category.SETTINGS)
             }
             if (chosen.isEmpty() && !pl) { onStatus("Bitte mindestens einen Bereich wählen."); return@ConfirmPill }
-            if (pl && su.hasSecure && !SyncLogic.validPassphrase(pass)) {
-                onStatus("Für die Playlists bitte oben das Sync-Passwort eingeben."); return@ConfirmPill
+            val use = BackupFlowLogic.restorePassword(pass, entered, wrongOnce)
+            if (!BackupFlowLogic.restoreCanProceed(su.hasSecure, pl, use)) {
+                onStatus("Für die Playlists bitte das Sync-Passwort eingeben."); return@ConfirmPill
             }
             busy = true
             onStatus("Wiederherstellen …")
             scope.launch {
-                val n = withContext(Dispatchers.IO) {
-                    Backup.restoreText(ctx, t, chosen, pl, if (pl && su.hasSecure) pass else null)
-                }
+                val err = restoreRun.run({
+                    val n = Backup.restoreText(ctx, t, chosen, pl, if (pl && su.hasSecure) use else null)
+                    if (n >= 0 && pl && su.hasSecure) DriveSync.savePassphrase(ctx, use)
+                    n
+                }) { Profiles.restart(ctx, BackupFlowLogic.NOTE_RESTORED) }
                 busy = false
-                when {
-                    n >= 0 -> {
-                        if (pl && su.hasSecure) DriveSync.savePassphrase(ctx, pass)
-                        Profiles.restart(ctx)
-                    }
-                    n == Backup.ERR_PASSPHRASE -> onStatus("Falsches Sync-Passwort. Es wurde nichts geändert.")
-                    n == Backup.ERR_SAFETY -> onStatus("Die Sicherheitskopie ließ sich nicht anlegen. Es wurde nichts geändert.")
+                when (err) {
+                    Backup.ERR_PASSPHRASE -> { wrongOnce = true; onStatus("Falsches Sync-Passwort. Es wurde nichts geändert.") }
+                    Backup.ERR_SAFETY -> onStatus("Die Sicherheitskopie ließ sich nicht anlegen. Es wurde nichts geändert.")
                     else -> onStatus("Diese Sicherung ist ungültig.")
                 }
             }
@@ -279,17 +322,19 @@ internal fun UndoRestoreRow(ctx: Context) {
     var status by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val s = at / 1000
-    Hint("Vor der letzten Wiederherstellung (" + dayLabel(s) + " " + hhmm(s) + ") hat die App automatisch eine Sicherung angelegt.")
-    ConfirmPill("Letzte Wiederherstellung rückgängig") {
-        scope.launch {
-            val n = withContext(Dispatchers.IO) { Backup.undoLastRestore(ctx) }
-            if (n >= 0) Profiles.restart(ctx) else status = "Rückgängig machen ist fehlgeschlagen."
+    SettingBox {
+        Hint("Vor der letzten Wiederherstellung (" + dayLabel(s) + " " + hhmm(s) + ") hat die App automatisch eine Sicherung angelegt.")
+        ConfirmPill("Letzte Wiederherstellung rückgängig") {
+            scope.launch {
+                restoreRun.run({ Backup.undoLastRestore(ctx) }) { Profiles.restart(ctx, BackupFlowLogic.NOTE_UNDONE) }
+                status = "Rückgängig machen ist fehlgeschlagen."
+            }
         }
     }
     StatusLine(status)
 }
 
-private fun driveError(e: Throwable): String {
+internal fun driveError(e: Throwable): String {
     val d = e as? DriveSync.DriveException ?: return "Unbekannter Fehler: " + e.javaClass.simpleName
     return when (d.reason) {
         DriveSync.Reason.NOT_CONNECTED -> "Nicht mit Google verbunden. Bitte neu verbinden."

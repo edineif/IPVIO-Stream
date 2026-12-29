@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Archive in the player, built like the channel list: on the left the channels with archive, in the middle the days of the chosen channel,
@@ -66,20 +69,59 @@ fun BoxScope.ArchivePanel(
     }
     var selCh by remember { mutableStateOf(current?.takeIf { Catchup.has(it) } ?: list.firstOrNull()) }
     val ch = selCh
-    val progs by produceState<List<EpgEntry>?>(null, ch?.id) { value = null; value = if (ch != null) EpgFull.archive(ch) else emptyList() }
+    val progs by produceState<List<EpgEntry>?>(null, ch?.id) {
+        value = null
+        // T-577 (S7-11): a programme that is already here at once; a channel the cursor only passes asks for nothing
+        if (ch != null && ch.id != current?.id && EpgFull.peek(ch) == null) {
+            delay(150)
+            while (LiveHold.active()) delay(120)
+        }
+        value = if (ch != null) EpgFull.archive(ch) else emptyList()
+    }
     val nowSec = System.currentTimeMillis() / 1000
     val today = dayLabel(nowSec)
     val yesterday = dayLabel(nowSec - 86400)
     // Days (newest first) and shows per day (sorted by time)
-    val days = remember(progs) { progs.orEmpty().map { dayLabel(it.start) }.distinct() }
+    val byDay = remember(progs) { ArchiveDaysLogic.group(progs.orEmpty(), epgZone()) { dayLabel(it) } }   // T-577 (S7-22)
+    val days = remember(byDay) { byDay.keys.toList() }
     var selDay by remember(ch?.id) { mutableStateOf<String?>(null) }
     val day = selDay?.takeIf { it in days } ?: (playingStart?.takeIf { ch?.id == current?.id }?.let { dayLabel(it) }?.takeIf { it in days }) ?: days.firstOrNull()
-    val dayProgs = remember(progs, day) { progs.orEmpty().filter { dayLabel(it.start) == day }.sortedBy { it.start } }
+    val dayProgs = byDay[day].orEmpty()
     fun dayName(d: String) = when (d) { today -> Lang.tr("Heute") + "  ·  " + d; yesterday -> Lang.tr("Gestern") + "  ·  " + d; else -> d }
 
     val chSel = remember { FocusRequester() }
     val daySel = remember { FocusRequester() }
     val progFirst = remember { FocusRequester() }
+    // T-154: list states live here, so a key handler can scroll to the row it wants to focus (a row that is not on screen is not composed)
+    val scope = rememberCoroutineScope()
+    // The focus is on the loading text of the day column: it moves to the selected day as soon as the days are there
+    var pendingDay by remember { mutableStateOf(false) }
+    LaunchedEffect(progs, days) {
+        if (pendingDay && progs != null) {
+            pendingDay = false
+            repeat(5) { delay(40); if (daySel.tryFocus()) return@LaunchedEffect }
+        }
+    }
+    val chIdx = list.indexOfFirst { it.id == ch?.id }
+    val chState = rememberLazyListState(ArchiveFocusLogic.startIndex(chIdx, 2))
+    val dayState = rememberLazyListState()
+    val dayIdx = ArchiveFocusLogic.indexOf(days, day)
+    // Focus target of the programme column: the playing show, otherwise the newest of the day. The list starts at it, again for every day.
+    val progTarget = ArchiveFocusLogic.programmeTarget(dayProgs.map { it.start }, playingStart)
+    val progState = remember(day, ch?.id) { LazyListState(ArchiveFocusLogic.startIndex(progTarget, 3)) }
+    /**
+     * Moves the focus to [req] (row [index] of [state]). True = the key is used: the focus moved, or the row is scrolled into view and
+     * focused a moment later. False = no such row: the key is not consumed and the normal focus search runs.
+     */
+    fun moveFocus(req: FocusRequester, state: LazyListState, index: Int): Boolean {
+        if (req.tryFocus()) return true
+        if (!ArchiveFocusLogic.canMoveTo(index)) return false
+        scope.launch {
+            state.scrollToItem(index)
+            repeat(5) { delay(40); if (req.tryFocus()) return@launch }
+        }
+        return true
+    }
     // On opening: jump to the running archive show or to the newest show of today (only once)
     var autoDone by remember { mutableStateOf(false) }
     LaunchedEffect(dayProgs) {
@@ -90,35 +132,43 @@ fun BoxScope.ArchivePanel(
         }
     }
 
-    val maxH = (LocalConfiguration.current.screenHeightDp - 64).coerceAtLeast(260).dp
+    val touch = isTouch()
+    // T-224h (V6): on touch the screen height is converted to app dp (TV: as before)
+    val maxH = PlayerTouchLogic.panelMaxDp(touch, LocalConfiguration.current.screenHeightDp, LocalUiFactor.current, 64, 260).dp
     val w = (LocalConfiguration.current.screenWidthDp - 64).coerceIn(600, 1120).dp
-    val shape = RoundedCornerShape(PT.PanelRadius)
     Column(
         Modifier.align(Alignment.TopEnd).padding(top = PT.MarginY, end = PT.MarginY).width(w).heightIn(max = maxH)
-            .clip(shape).background(PT.PanelBg).border(1.dp, PT.PanelBorder, shape).padding(22.dp)
+            .playerSurface().touchSwallow().padding(20.dp)   // T-224h (V5)
     ) {
         // Header: which channel, which day
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Box(Modifier.size(46.dp).clip(RoundedCornerShape(DS.RadiusS)).background(DS.Overlay2), contentAlignment = Alignment.Center) {
-                val lg = ch?.logo
+            Box(Modifier.size(46.dp).clip(RoundedCornerShape(DS.RadiusKey)).background(Surf2), contentAlignment = Alignment.Center) {
+                val lg = ch?.let { Xmltv.logoFor(it) }
                 if (lg != null) AsyncImage(lg, null, Modifier.fillMaxSize().padding(5.dp), contentScale = ContentScale.Fit)
                 else AppIcon(AIcon.Catchup, Accent2, size = 24.dp)
             }
             Column(Modifier.weight(1f)) {
-                Text("Archiv", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                Text("Archiv", color = Tok.TextHi, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(
                     raw = true,
                     text = listOfNotNull(ch?.title, ch?.let { Lang.tr("${Catchup.of(it)?.days ?: 0} Tage") }, day?.let { dayName(it) }).joinToString("  ·  "),
-                    color = Accent2, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    color = Accent2, fontSize = DS.TextBody, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
-            Text("Links/Rechts = Spalte  ·  Zurück schließt", color = Muted, fontSize = 13.sp, maxLines = 1)
+            if (!touch) Text("Links/Rechts = Spalte  ·  Zurück schließt", color = PT.T2, fontSize = DS.TextSmall, maxLines = 1)
         }
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             // 1) Channels with archive
             ArchiveColumn("Sender", Modifier.width(290.dp)) {
                 LazyColumn(
-                    state = rememberLazyListState(maxOf(list.indexOfFirst { it.id == ch?.id } - 2, 0)),
+                    state = chState,
+                    // T-577 (S7-11): reports the held key, as the channel list and the guide do; the key itself is not used up
+                    modifier = Modifier.onPreviewKeyEvent { e ->
+                        if (e.type == KeyEventType.KeyDown && (e.key == Key.DirectionDown || e.key == Key.DirectionUp) && e.nativeKeyEvent.repeatCount > 0) {
+                            LiveHold.lastRepeat = android.os.SystemClock.uptimeMillis()
+                        }
+                        false
+                    },
                     contentPadding = PaddingValues(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     itemsIndexed(list) { _, c ->
@@ -130,19 +180,22 @@ fun BoxScope.ArchivePanel(
                                     if (e.type != KeyEventType.KeyDown) false
                                     else when (e.key) {
                                         Key.DirectionLeft -> { onClose(); true }
-                                        Key.DirectionRight -> { runCatching { daySel.requestFocus() }; true }
+                                        Key.DirectionRight -> moveFocus(daySel, dayState, dayIdx)
                                         else -> false
                                     }
                                 },
-                            onFocus = { if (selCh?.id != c.id) { selCh = c; autoDone = true } },
-                            onClick = { runCatching { daySel.requestFocus() } }
+                            onFocus = { pendingDay = false; if (selCh?.id != c.id) { selCh = c; autoDone = true } },
+                            // T-224h (V13): on touch a tap selects the channel (before, only the focus did)
+                            onClick = { if (touch) { pendingDay = false; selCh = c; autoDone = true } else moveFocus(daySel, dayState, dayIdx) }
                         ) {
-                            Box(Modifier.size(34.dp).clip(RoundedCornerShape(DS.RadiusXs)).background(DS.Overlay1), contentAlignment = Alignment.Center) {
-                                if (c.logo != null) AsyncImage(c.logo, null, Modifier.fillMaxSize().padding(3.dp), contentScale = ContentScale.Fit)
+                            LogoPlate(Modifier.size(34.dp).clip(RoundedCornerShape(DS.RadiusXs)), DS.Overlay1) {
+                                val glogo = Xmltv.logoFor(c)   // T-153: guide logo as fallback
+                                if (glogo != null) AsyncImage(glogo, null, Modifier.fillMaxSize().padding(3.dp), contentScale = ContentScale.Fit)
+                                else Text(raw = true, text = c.title.take(2).uppercase(), color = PT.T2, fontSize = DS.TextSmall, fontWeight = FontWeight.Bold)
                             }
                             Column(Modifier.weight(1f)) {
-                                Text(raw = true, text = c.title, color = Color.White, fontSize = 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${Catchup.of(c)?.days ?: 0} Tage", color = Muted, fontSize = 13.sp)
+                                Text(raw = true, text = c.title, color = Color.White, fontSize = DS.TextBody, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${Catchup.of(c)?.days ?: 0} Tage", color = PT.T2, fontSize = DS.TextSmall)
                             }
                         }
                     }
@@ -150,9 +203,10 @@ fun BoxScope.ArchivePanel(
             }
             // 2) Days of the channel
             ArchiveColumn("Tag", Modifier.width(210.dp)) {
-                if (progs == null) Text("lädt …", color = Muted, fontSize = 14.sp, modifier = Modifier.padding(12.dp))
-                else if (days.isEmpty()) Text("Keine vergangenen Sendungen im Programm.", color = Muted, fontSize = 14.sp, modifier = Modifier.padding(12.dp).focusRequester(daySel).focusable())
-                else LazyColumn(contentPadding = PaddingValues(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                // T-154: the loading text takes the focus too, so Right from the channels is not lost while the programme loads
+                if (progs == null) Text("lädt …", color = PT.T2, fontSize = DS.TextHint, modifier = Modifier.padding(12.dp).focusRequester(daySel).onFocusChanged { if (it.isFocused) pendingDay = true }.focusable())
+                else if (days.isEmpty()) Text("Keine vergangenen Sendungen im Programm.", color = PT.T2, fontSize = DS.TextHint, modifier = Modifier.padding(12.dp).focusRequester(daySel).focusable())
+                else LazyColumn(state = dayState, contentPadding = PaddingValues(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     itemsIndexed(days) { _, d ->
                         val sel = d == day
                         ArchiveRow(
@@ -160,27 +214,28 @@ fun BoxScope.ArchivePanel(
                             (if (sel) Modifier.focusRequester(daySel) else Modifier).onPreviewKeyEvent { e ->
                                 if (e.type != KeyEventType.KeyDown) false
                                 else when (e.key) {
-                                    Key.DirectionLeft -> { runCatching { chSel.requestFocus() }; true }
-                                    Key.DirectionRight -> { runCatching { progFirst.requestFocus() }; true }
+                                    Key.DirectionLeft -> moveFocus(chSel, chState, chIdx)
+                                    Key.DirectionRight -> moveFocus(progFirst, progState, progTarget)
                                     else -> false
                                 }
                             },
                             onFocus = { selDay = d },
-                            onClick = { runCatching { progFirst.requestFocus() } }
+                            // T-224h (V13): on touch a tap selects the day
+                            onClick = { if (touch) selDay = d else moveFocus(progFirst, progState, progTarget) }
                         ) {
-                            Text(raw = true, text = dayName(d), color = Color.White, fontSize = 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                            Text(raw = true, text = dayName(d), color = Color.White, fontSize = DS.TextBody, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
                         }
                     }
                 }
             }
             // 3) Programs of the day
             ArchiveColumn("Sendungen", Modifier.weight(1f)) {
-                if (dayProgs.isEmpty()) Text(if (progs == null) "lädt …" else "", color = Muted, fontSize = 14.sp, modifier = Modifier.padding(12.dp))
+                if (dayProgs.isEmpty()) Text(if (progs == null) "lädt …" else "", color = PT.T2, fontSize = DS.TextHint, modifier = Modifier.padding(12.dp))
                 else {
                     // Focus on opening: running archive show, otherwise the newest of the day
-                    val target = dayProgs.indexOfFirst { it.start == playingStart }.takeIf { it >= 0 } ?: dayProgs.lastIndex
+                    val target = progTarget
                     LazyColumn(
-                        state = rememberLazyListState(maxOf(target - 3, 0)),
+                        state = progState,
                         contentPadding = PaddingValues(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         itemsIndexed(dayProgs) { i, e ->
@@ -188,17 +243,17 @@ fun BoxScope.ArchivePanel(
                             ArchiveRow(
                                 playing,
                                 (if (i == target) Modifier.focusRequester(progFirst) else Modifier).onPreviewKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) { runCatching { daySel.requestFocus() }; true } else false
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) moveFocus(daySel, dayState, dayIdx) else false
                                 },
                                 onFocus = {},
                                 onClick = { if (ch != null) onPlay(ch, e) }
                             ) {
-                                Text(raw = true, text = hhmm(e.start), color = Accent2, fontSize = 15.sp, fontWeight = FontWeight.Bold, style = TNUM, modifier = Modifier.width(56.dp))
+                                Text(raw = true, text = hhmm(e.start), color = Accent2, fontSize = DS.TextBody, fontWeight = FontWeight.Bold, style = TNUM, modifier = Modifier.width(56.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(raw = true, text = e.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (e.desc.isNotBlank()) Text(raw = true, text = e.desc, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(raw = true, text = e.title, color = Color.White, fontSize = DS.TextBody, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (e.desc.isNotBlank()) Text(raw = true, text = e.desc, color = PT.T2, fontSize = DS.TextSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                Text("${((e.end - e.start) / 60).coerceAtLeast(1)} Min", color = Muted, fontSize = 13.sp)
+                                Text("${((e.end - e.start) / 60).coerceAtLeast(1)} Min", color = PT.T2, fontSize = DS.TextSmall)
                                 if (playing) AppIcon(AIcon.Play, Accent2, size = 16.dp)
                             }
                         }
@@ -209,10 +264,13 @@ fun BoxScope.ArchivePanel(
     }
 }
 
+/** True when the focus moved; false when the row is not composed yet (the request throws then). */
+private fun FocusRequester.tryFocus(): Boolean = runCatching { requestFocus() }.getOrDefault(false)
+
 @Composable
 private fun ArchiveColumn(title: String, modifier: Modifier, content: @Composable () -> Unit) {
-    Column(modifier.fillMaxHeight().clip(RoundedCornerShape(DS.RadiusL)).background(Color(0x0DFFFFFF)).padding(6.dp)) {
-        Text(title, color = PT.T2, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 6.dp))
+    Column(modifier.fillMaxHeight().clip(RoundedCornerShape(DS.RadiusKey)).background(Surf).padding(6.dp)) {
+        Text(title, color = PT.T2, fontSize = DS.TextSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 6.dp))
         content()
     }
 }
@@ -223,16 +281,19 @@ private fun ArchiveRow(
     content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
 ) {
     var f by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(DS.RadiusS)
-    Row(
-        modifier.fillMaxWidth().height(50.dp).clip(shape)
-            .background(if (f) RowFocus else if (selected) Accent1.copy(alpha = .18f) else Color.Transparent)
-            .border(if (f) DS.Border else 1.dp, if (f) Accent2 else if (selected) Accent1.copy(alpha = .5f) else Color.Transparent, shape)
-            .onFocusChanged { f = it.isFocused; if (it.isFocused) onFocus() }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        content = content
-    )
+    val shape = RoundedCornerShape(DS.RadiusKey)
+    FocusInkScope(f) {
+        Row(
+            modifier.fillMaxWidth().height(touchHeight(50.dp)).clip(shape)
+                .background(focusFill(f, if (selected) Surf2 else Color.Transparent))
+                .focusOutline(f, shape)
+                .border(DS.Line, if (selected && !f) AccentMark else Color.Transparent, shape)
+                .onFocusChanged { f = it.isFocused; if (it.isFocused) onFocus() }
+                .clickable(onClick = onClick)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            content = content
+        )
+    }
 }

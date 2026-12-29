@@ -5,8 +5,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,7 +31,7 @@ import java.net.URLEncoder
  * (see [DriveLogic.fileName]), so no device overwrites another one. Restoring is always a manual step in the UI.
  *
  * Needs an own OAuth client (type "TVs and Limited Input devices") in secrets.properties, see docs/GOOGLE_DRIVE.md.
- * Without it the section stays hidden.
+ * Without it Backup only says that Google Drive is not set up in this build (T-493).
  */
 object DriveSync {
     private const val SCOPE = "https://www.googleapis.com/auth/drive.file"
@@ -64,8 +68,21 @@ object DriveSync {
     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun init(c: Context) {
-        connected = refreshToken(c) != null
+        // T-093: decided from the stored token first; decrypting it needs the Android keystore, which can take a noticeable
+        // time on the first use after a start. That check runs off the main thread and corrects the state if the token
+        // cannot be read (before, it ran in the first frame of every start).
+        val stored = prefs(c).getString("rt", null)
+        connected = stored != null
         lastBackup = prefs(c).getLong("last", 0L)
+        if (stored != null) {
+            val app = c.applicationContext
+            Thread({
+                val ok = runCatching { Secrets.decrypt(stored) != null }.getOrDefault(false)
+                if (!ok) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (prefs(app).getString("rt", null) == stored) connected = false
+                }
+            }, "drive-token-check").start()
+        }
     }
 
     private fun refreshToken(c: Context): String? = prefs(c).getString("rt", null)?.let { Secrets.decrypt(it) }
@@ -214,27 +231,85 @@ object DriveSync {
     suspend fun upload(c: Context, text: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             net {
-                val t = token(c)
                 val devId = Backup.deviceId(c)
-                val name = DriveLogic.fileName(devId)
-                val dir = folder(c, t, create = true)!!
-                val q = URLEncoder.encode(DriveLogic.fileQuery(dir, devId), "UTF-8")
-                val existing = JSONObject(get(t, "$FILES?q=$q&fields=files(id)"))
-                    .optJSONArray("files")?.optJSONObject(0)?.optString("id")?.ifBlank { null }
-                val props = JSONObject().put("deviceId", devId).put("deviceName", Backup.deviceName())
-                val meta = JSONObject().put("appProperties", props)
-                if (existing == null) meta.put("name", name).put("parents", JSONArray().put(dir))
-                val body = MultipartBody.Builder().setType("multipart/related".toMediaType())
-                    .addPart(meta.toString().toRequestBody(JSON))
-                    .addPart(text.toRequestBody(JSON))
-                    .build()
-                val req = Request.Builder().header("Authorization", "Bearer $t").let {
-                    if (existing != null) it.url("$UPLOAD/$existing?uploadType=multipart").patch(body)
-                    else it.url("$UPLOAD?uploadType=multipart").post(body)
-                }.build()
-                client.newCall(req).execute().use { r -> if (!r.isSuccessful) throw DriveException(Reason.GOOGLE, r.code) }
+                put(c, DriveLogic.fileName(devId), { dir -> DriveLogic.fileQuery(dir, devId) }, text)
                 lastBackup = System.currentTimeMillis()
                 prefs(c).edit().putLong("last", lastBackup).apply()
+            }
+        }
+    }
+
+    /** Drive id of this device's live file, so later uploads need one request less. */
+    @Volatile private var liveFileId: String? = null
+
+    /** Writes [text] into the file [name] in the app folder: replaces it if it exists, otherwise creates it. Returns its id. */
+    private fun put(c: Context, name: String, query: (String) -> String, text: String, knownId: String? = null): String {
+        val t = token(c)
+        val devId = Backup.deviceId(c)
+        var dir: String? = null
+        val existing = knownId ?: run {
+            dir = folder(c, t, create = true)!!
+            val q = URLEncoder.encode(query(dir!!), "UTF-8")
+            JSONObject(get(t, "$FILES?q=$q&fields=files(id)"))
+                .optJSONArray("files")?.optJSONObject(0)?.optString("id")?.ifBlank { null }
+        }
+        val props = JSONObject().put("deviceId", devId).put("deviceName", Backup.deviceName())
+        val meta = JSONObject().put("appProperties", props)
+        if (existing == null) meta.put("name", name).put("parents", JSONArray().put(dir))
+        val body = MultipartBody.Builder().setType("multipart/related".toMediaType())
+            .addPart(meta.toString().toRequestBody(JSON))
+            .addPart(text.toRequestBody(JSON))
+            .build()
+        val req = Request.Builder().header("Authorization", "Bearer $t").let {
+            if (existing != null) it.url("$UPLOAD/$existing?uploadType=multipart&fields=id").patch(body)
+            else it.url("$UPLOAD?uploadType=multipart&fields=id").post(body)
+        }.build()
+        return client.newCall(req).execute().use { r ->
+            // The remembered id may be stale (file deleted in Drive): the caller tries again without it
+            if (r.code == 404 && knownId != null) throw DriveException(Reason.NOT_FOUND)
+            if (!r.isSuccessful) throw DriveException(Reason.GOOGLE, r.code)
+            runCatching { JSONObject(r.body?.string().orEmpty()).optString("id") }.getOrNull()?.takeIf { DriveLogic.validDriveId(it) }
+                ?: existing ?: ""
+        }
+    }
+
+    /** Live sync (W-010b): uploads this device's live file. */
+    suspend fun uploadLive(c: Context, text: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            net {
+                val devId = Backup.deviceId(c)
+                val name = DriveLogic.liveFileName(devId)
+                val q = { dir: String -> DriveLogic.liveFileQuery(dir, devId) }
+                val id = try {
+                    put(c, name, q, text, liveFileId)
+                } catch (e: DriveException) {
+                    if (e.reason != Reason.NOT_FOUND || liveFileId == null) throw e
+                    liveFileId = null
+                    put(c, name, q, text)
+                }
+                if (DriveLogic.validDriveId(id)) liveFileId = id
+            }
+        }
+    }
+
+    /** Live sync (W-010b): the live files of all devices (this one included), with their change times. */
+    suspend fun listLive(c: Context): Result<List<Remote>> = withContext(Dispatchers.IO) {
+        runCatching {
+            net {
+                val t = token(c)
+                val dir = folder(c, t, create = false) ?: return@net emptyList<Remote>()
+                val q = URLEncoder.encode(DriveLogic.liveListQuery(dir), "UTF-8")
+                val body = get(t, "$FILES?q=$q&pageSize=50&fields=files(id,name,modifiedTime,size,appProperties)")
+                val a = JSONObject(body).optJSONArray("files") ?: JSONArray()
+                (0 until a.length()).mapNotNull { i ->
+                    val f = a.optJSONObject(i) ?: return@mapNotNull null
+                    val dev = DriveLogic.liveDeviceIdOf(f.optString("name")) ?: return@mapNotNull null
+                    val id = f.optString("id").takeIf { DriveLogic.validDriveId(it) } ?: return@mapNotNull null
+                    Remote(
+                        id, dev, f.optJSONObject("appProperties")?.optString("deviceName")?.ifBlank { null },
+                        DriveLogic.parseTime(f.optString("modifiedTime")), f.optString("size").toLongOrNull() ?: 0L
+                    )
+                }
             }
         }
     }
@@ -261,10 +336,65 @@ object DriveSync {
     }
 
     /** Forgets the sign-in and the remembered passphrase on this device (the files in Drive stay). */
+    /** #280: finished recordings are uploaded to Drive by themselves (off by default). Device-only flag in the Drive settings file. */
+    fun autoRecordings(c: Context): Boolean = prefs(c).getBoolean("rec_auto", false)
+    fun setAutoRecordings(c: Context, on: Boolean) { prefs(c).edit().putBoolean("rec_auto", on).apply() }
+
+    /**
+     * #280: uploads the file [file] into the app folder as [name] with a resumable upload in pieces of [DriveLogic.CHUNK];
+     * [onProgress] gets the bytes sent and the total. The local file is not touched. A failure starts the upload again from the
+     * beginning (no resume after an error yet).
+     *
+     * T-624: when the caller is cancelled or [stop] turns true, no further request is sent and the running one is broken off.
+     * [onDone] is called as soon as Drive has the complete file, also when the caller is cancelled in that moment.
+     */
+    suspend fun uploadFile(
+        c: Context, file: java.io.File, name: String, stop: () -> Boolean = { false }, onDone: () -> Unit = {},
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val job = coroutineContext.job
+        val client = StoppableCalls(DriveSync.client) { !job.isActive || stop() }
+        // Runs from the start, so that a cancellation reaches the request that is on the way
+        val breakOff = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { if (job.isCancelled) client.cancel() }
+        }
+        try {
+            runCatching {
+                net {
+                    val t = token(c)
+                    val dir = folder(c, t, create = true) ?: throw DriveException(Reason.GOOGLE, 0, "no folder")
+                    val total = file.length()
+                    if (total <= 0L) throw DriveException(Reason.GOOGLE, 0, "empty file")
+                    val meta = JSONObject().put("name", name).put("parents", JSONArray().put(dir))
+                        .put("appProperties", JSONObject().put("deviceId", Backup.deviceId(c)).put("kind", "recording"))
+                    val init = Request.Builder().url("$UPLOAD?uploadType=resumable&fields=id")
+                        .header("Authorization", "Bearer $t").header("X-Upload-Content-Type", "video/mp2t")
+                        .header("X-Upload-Content-Length", total.toString()).post(meta.toString().toRequestBody(JSON)).build()
+                    val loc = client.newCall(init).execute().use { r ->
+                        if (!r.isSuccessful) throw DriveException(Reason.GOOGLE, r.code)
+                        r.header("Location") ?: throw DriveException(Reason.GOOGLE, 0, "no upload address")
+                    }
+                    DriveUploadLogic.send(client, loc, file, total, onProgress = onProgress)
+                    onDone()
+                }
+            }
+        } finally {
+            breakOff.cancel()
+        }
+    }
+
+    /** #279: the daily automatic backup is on (off by default). Stored in the Drive settings file of this device only. */
+    fun autoBackup(c: Context): Boolean = DriveSwitches.daily(prefs(c))
+    fun setAutoBackup(c: Context, on: Boolean) = DriveSwitches.setDaily(prefs(c), on)
+    /** Short result of the last automatic backup that failed ("" = none or it worked). */
+    fun autoError(c: Context): String = prefs(c).getString("auto_err", "") ?: ""
+    fun setAutoError(c: Context, s: String) { prefs(c).edit().putString("auto_err", s).apply() }
+
     fun disconnect(c: Context) {
         prefs(c).edit().remove("rt").remove("pp").apply()
         access = null
         accessUntil = 0L
+        liveFileId = null
         connected = false
     }
 }

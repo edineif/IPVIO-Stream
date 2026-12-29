@@ -26,21 +26,26 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
 /** Layouts of the multi view: slots are laid out as fractions of the screen. */
 object MultiViewLogic {
     const val GRID = 0   // two tiles of equal size side by side
     const val BIG = 1    // one large tile on the left, a smaller one on the right
-    val LAYOUT_NAMES = listOf("Zwei gleich groß", "Einer groß, einer klein")
+    const val GRID4 = 2  // T-053: four tiles in a 2x2 grid
+    val LAYOUT_NAMES = listOf("Zwei gleich groß", "Einer groß, einer klein", "Vier im Raster")
 
-    /** Number of tiles (two for now: more streams overload most boxes and many providers allow few connections). */
-    const val SLOTS = 2
+    /** Number of tiles: up to four (T-053). Each tile is a separate stream; many providers allow only one or two connections per login. */
+    const val SLOTS = 4
 
-    /** Start channels: the first two distinct live channels from favorites, then history, then the list. */
-    fun startChannels(live: List<Item>, favs: List<String>, hist: List<String>): List<Item> {
-        val byId = live.associateBy { it.id }
+    /** Start delay between the tiles in milliseconds: the streams do not all connect at the same moment (smoother start). */
+    const val START_STEP_MS = 400L
+
+    /** Tiles that the layout shows: two for the side-by-side layouts, four for the grid. */
+    fun visibleTiles(layout: Int): Int = if (layout == GRID4) SLOTS else 2
+
+    /** Start channels: the first distinct live channels from favorites, then history, then the list. */
+    fun startChannels(live: List<Item>, favs: List<String>, hist: List<String>, byId: Map<String, Item> = live.associateBy { it.id }): List<Item> {
         val out = LinkedHashMap<String, Item>()
         for (id in favs + hist) byId[id]?.let { out.putIfAbsent(it.id, it) }
         for (i in live) { if (out.size >= SLOTS) break; out.putIfAbsent(i.id, i) }
@@ -49,24 +54,29 @@ object MultiViewLogic {
 }
 
 /**
- * Multi view: two live streams at once. Only one tile has sound (highlighted border). OK on a tile = sound to this tile,
+ * Multi view: up to four live streams at once. Only one tile has sound (highlighted border). OK on a tile = sound to this tile,
  * long OK = choose another channel for this tile. Many providers allow only one connection per account; failing tiles say so.
  * Opened as a full-screen dialog from the Live TV list.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MultiViewScreen(live: List<Item>, onClose: () -> Unit) {
-    val slots = remember { mutableStateListOf<Item>().also { it.addAll(MultiViewLogic.startChannels(live, Library.favs.toList(), History.ids.toList())) } }
+    val slots = remember { mutableStateListOf<Item>().also {
+        val favs = Library.favs.toList()
+        val hist = History.ids.toList()
+        it.addAll(MultiViewLogic.startChannels(live, favs, hist, ChannelIndexes.of(live).lookup(favs + hist)))
+    } }
     var layout by remember { mutableIntStateOf(MultiViewLogic.GRID) }
     var audio by remember { mutableIntStateOf(0) }
     var picking by remember { mutableIntStateOf(-1) }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    KeepScreenOn("multi", true)   // T-577 (S7-25): running pictures, also when the general setting for browsing is off
+    AppDialog(onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(Color.Black).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Mehrfachansicht", color = Color.White, fontSize = 20.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                Text("Mehrfachansicht", color = Tok.TextHi, fontSize = 22.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 SmallPill(MultiViewLogic.LAYOUT_NAMES[layout], icon = AIcon.Grid) { layout = (layout + 1) % MultiViewLogic.LAYOUT_NAMES.size }
                 SmallPill("Schließen", icon = AIcon.Close) { onClose() }
-                Text("OK = Ton hierher, OK lange = Sender wechseln", color = Color(0xFFA0A6B8), fontSize = 14.sp)
+                Text(if (isTouch()) "Tippen = Ton hierher, lange berühren = Sender wechseln" else "OK = Ton hierher, OK lange = Sender wechseln", color = Tok.TextMid, fontSize = DS.TextHint)
             }
             @Composable
             fun tile(i: Int, m: Modifier) {
@@ -74,15 +84,32 @@ fun MultiViewScreen(live: List<Item>, onClose: () -> Unit) {
                 var f by remember { mutableStateOf(false) }
                 Box(
                     m.onFocusChanged { f = it.isFocused }
-                        .border(if (f) 4.dp else 0.dp, if (f) Color.White else Color.Transparent, RoundedCornerShape(10.dp))
+                        .border(if (f) DS.PictureFocusBorder else 0.dp, if (f) Color.White else Color.Transparent, RoundedCornerShape(DS.RadiusCard))
                         .combinedClickable(onClick = { audio = i }, onLongClick = { picking = i })
                 ) {
-                    if (item != null) androidx.compose.runtime.key(item.id) { SecondStream(item, split = false, audioOn = audio == i, modifier = Modifier.fillMaxSize(), small = true) }
+                    // Tile i starts i * START_STEP_MS later; the grid uses the lighter settings for all tiles without sound
+                    if (item != null) androidx.compose.runtime.key(item.id) {
+                        SecondStream(item, split = false, audioOn = audio == i, modifier = Modifier.fillMaxSize(), small = true,
+                            grid = layout == MultiViewLogic.GRID4, startDelayMs = i * MultiViewLogic.START_STEP_MS)
+                    }
                 }
             }
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                tile(0, Modifier.weight(if (layout == MultiViewLogic.GRID) 1f else 2f).fillMaxSize())
-                tile(1, Modifier.weight(1f).fillMaxSize())
+            if (layout == MultiViewLogic.GRID4) {
+                Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        tile(0, Modifier.weight(1f).fillMaxSize())
+                        tile(1, Modifier.weight(1f).fillMaxSize())
+                    }
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        tile(2, Modifier.weight(1f).fillMaxSize())
+                        tile(3, Modifier.weight(1f).fillMaxSize())
+                    }
+                }
+            } else {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    tile(0, Modifier.weight(if (layout == MultiViewLogic.GRID) 1f else 2f).fillMaxSize())
+                    tile(1, Modifier.weight(1f).fillMaxSize())
+                }
             }
         }
         if (picking >= 0) GuideSearchDialog(live, onPick = { ch ->

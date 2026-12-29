@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -19,6 +20,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusDirection
@@ -38,13 +41,21 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
 fun MenuIcon(id: Int, color: Color, modifier: Modifier = Modifier) {
+    val color = onFocusInk(color)
     Canvas(modifier.size(26.dp)) {
         val s = size.minDimension
         // Stroke width in proportion to size (like the outline icons in the design)
@@ -124,11 +135,66 @@ fun MenuIcon(id: Int, color: Color, modifier: Modifier = Modifier) {
                 line(.5f, .5f, .5f, .28f)
                 line(.5f, .5f, .66f, .6f)
             }
-            10 -> { // Sport: ball with seams
-                val c = Offset(.5f * s, .5f * s)
-                drawCircle(color, radius = .36f * s, center = c, style = sw)
-                drawArc(color, 200f, 140f, false, topLeft = Offset(.14f * s, .02f * s), size = Size(.72f * s, .5f * s), style = sw)
-                drawArc(color, 20f, 140f, false, topLeft = Offset(.14f * s, .48f * s), size = Size(.72f * s, .5f * s), style = sw)
+            10 -> { // Sport: cup with two handles (maintainer's choice, 26 Dec 2026)
+                val p = Path().apply {
+                    // bowl
+                    moveTo(.3f * s, .14f * s); lineTo(.7f * s, .14f * s); lineTo(.7f * s, .36f * s)
+                    cubicTo(.7f * s, .5f * s, .61f * s, .6f * s, .5f * s, .6f * s)
+                    cubicTo(.39f * s, .6f * s, .3f * s, .5f * s, .3f * s, .36f * s)
+                    close()
+                    // handles
+                    moveTo(.3f * s, .22f * s); lineTo(.15f * s, .22f * s)
+                    cubicTo(.15f * s, .37f * s, .21f * s, .43f * s, .33f * s, .45f * s)
+                    moveTo(.7f * s, .22f * s); lineTo(.85f * s, .22f * s)
+                    cubicTo(.85f * s, .37f * s, .79f * s, .43f * s, .67f * s, .45f * s)
+                }
+                drawPath(p, color, style = sw)
+                line(.5f, .6f, .5f, .84f)
+                line(.32f, .86f, .68f, .86f)
+            }
+            11 -> { // Downloads: arrow down into a tray
+                line(.5f, .12f, .5f, .6f)
+                line(.3f, .42f, .5f, .62f); line(.7f, .42f, .5f, .62f)
+                val p = Path().apply {
+                    moveTo(.14f * s, .6f * s); lineTo(.14f * s, .86f * s); lineTo(.86f * s, .86f * s); lineTo(.86f * s, .6f * s)
+                }
+                drawPath(p, color, style = sw)
+            }
+            12 -> { // Archive: clock with a counter-clockwise arc
+                drawArc(color, 60f, 280f, false, topLeft = Offset(.14f * s, .14f * s), size = Size(.72f * s, .72f * s), style = sw)
+                line(.5f, .5f, .5f, .3f)
+                line(.5f, .5f, .64f, .58f)
+                line(.18f, .3f, .24f, .5f); line(.18f, .3f, .38f, .34f)
+            }
+            13 -> { // Discover (T-275e): a large and a small four-point sparkle, outline (as AIcon.Sparkle, drawn as a line)
+                fun star(cx: Float, cy: Float, r: Float, k: Float) = Path().apply {
+                    moveTo(cx * s, (cy - r) * s); lineTo((cx + k) * s, (cy - k) * s); lineTo((cx + r) * s, cy * s)
+                    lineTo((cx + k) * s, (cy + k) * s); lineTo(cx * s, (cy + r) * s); lineTo((cx - k) * s, (cy + k) * s)
+                    lineTo((cx - r) * s, cy * s); lineTo((cx - k) * s, (cy - k) * s); close()
+                }
+                drawPath(star(.42f, .44f, .32f, .09f), color, style = sw)
+                drawPath(star(.78f, .78f, .12f, .035f), color, style = sw)
+            }
+            15 -> { // Kids (T-276g): a face, outline
+                drawCircle(color, radius = .40f * s, center = Offset(.5f * s, .5f * s), style = sw)
+                drawCircle(color, radius = .05f * s, center = Offset(.36f * s, .43f * s))
+                drawCircle(color, radius = .05f * s, center = Offset(.64f * s, .43f * s))
+                val p = Path()
+                p.moveTo(.33f * s, .62f * s)
+                p.quadraticBezierTo(.5f * s, .78f * s, .67f * s, .62f * s)
+                drawPath(p, color, style = sw)
+            }
+            14 -> { // Anime (T-276f): a five-point star, outline
+                val p = Path()
+                for (k in 0 until 10) {
+                    val a = Math.toRadians(k * 36.0 - 90.0)
+                    val r = if (k % 2 == 0) .42f else .18f
+                    val x = (.5f + r * kotlin.math.cos(a).toFloat()) * s
+                    val y = (.52f + r * kotlin.math.sin(a).toFloat()) * s
+                    if (k == 0) p.moveTo(x, y) else p.lineTo(x, y)
+                }
+                p.close()
+                drawPath(p, color, style = sw)
             }
             else -> {
                 for (y in listOf(.26f, .5f, .74f)) line(.12f, y, .88f, y)
@@ -139,7 +205,7 @@ fun MenuIcon(id: Int, color: Color, modifier: Modifier = Modifier) {
 
 // Sidebar (round 14): collapsed only icons (always visible), with focus it expands over the content and shows the texts
 private val SidebarBg: Color get() = lerp(Look.bg, Color.Black, 0.25f)
-private val SidebarInk = Color(0xFFCFCFD6)
+private val SidebarInk = Tok.TextMid
 
 /** Position and style of the sidebar (round 20): left, right or top; icons only or always with text. */
 object SidebarPrefs {
@@ -164,6 +230,21 @@ object SidebarPrefs {
         Profiles.sp(c, "ipvio_side").edit().putInt("pos", this.pos).putBoolean("labels", labels).apply()
     }
 
+    /** T-430: position and text of the bar in memory only, for the studio's preview. */
+    fun preview(pos: Int, labels: Boolean) { this.pos = pos.coerceIn(LEFT, TOP); this.labels = labels }
+
+    /** Open width of the bar (issue #283), set by [Sidebar] from the longest entry. */
+    var openW: androidx.compose.ui.unit.Dp by mutableStateOf(dpx(250))
+        private set
+
+    fun updateOpenW(w: androidx.compose.ui.unit.Dp) { openW = w }
+
+    /** T-394: width of the closed bar in design pixels: icons only on TV, with the names below them on touch ([TouchLayoutLogic.railWidth]). */
+    var rail: Float by androidx.compose.runtime.mutableFloatStateOf(TouchLayoutLogic.RAIL_TV)
+        private set
+
+    fun updateRail(px: Float) { rail = px }
+
     fun align(): Alignment = when (pos) { RIGHT -> Alignment.CenterEnd; TOP -> Alignment.TopCenter; else -> Alignment.CenterStart }
 }
 
@@ -180,16 +261,65 @@ fun Modifier.sidebarPad(): Modifier = when (SidebarPrefs.pos) {
 /** Distance from the left to the content (only with the bar on the left). */
 val SideStart: androidx.compose.ui.unit.Dp get() = if (SidebarPrefs.pos == SidebarPrefs.LEFT) DS.SidebarW else 0.dp
 
+@Composable
+fun Sidebar(tab: Int, onTab: (Int) -> Unit, modifier: Modifier, activeFocus: FocusRequester, onFocusIn: (Boolean) -> Unit) =
+    SidebarBar(tab, onTab, modifier, activeFocus, onFocusIn)
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun Sidebar(tab: Int, onTab: (Int) -> Unit, modifier: Modifier, activeFocus: FocusRequester, onFocusIn: (Boolean) -> Unit) {
+private fun SidebarBar(tab: Int, onTab: (Int) -> Unit, modifier: Modifier, activeFocus: FocusRequester, onFocusIn: (Boolean) -> Unit) {
     var focusIn by remember { mutableStateOf(false) }   // = the sidebar has focus
     val pos = SidebarPrefs.pos
     // While the View live preview is open the app is only looked at: the bar does not open by itself (only "always with text" does)
-    val expanded = (focusIn && !ViewLive.active) || SidebarPrefs.labels
+    // T-285g: and not before the first D-pad, OK or Back key since the start: the first focus can land here before the big
+    // picture is there, and the bar opened and closed again by itself (the focused entry is still shown filled white)
+    // T-388: the menu page of the studio shows the bar open, so the names can be read
+    val opened = (focusIn && StartKeys.pressed && !ViewLive.active) || ViewLive.demo == StudioLogic.Demo.MENU
+    val expanded = opened || SidebarPrefs.labels
     val fm = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    val visible = AppSettings.menuOrder.filter { it !in AppSettings.menuHidden }
+    // Issue #283: the open width follows the longest entry (bold, the widest case), measured with the entries' font size
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val labelStyle = TextStyle(fontSize = spx(19), fontWeight = FontWeight.Bold)
+    // Issue #331: right-to-left languages show translated labels, so their translations are measured (see SidebarWidthLogic)
+    val langCode = Lang.code()
+    val fonts = LocalFontFamilyResolver.current
+    val longestLabelDp = remember(textMeasurer, density, Design.k, langCode) {
+        // T-590: every screen has a sidebar of its own; the labels are measured once for all of them
+        longestLabel.get(LabelKey(density.density, density.fontScale, labelStyle.fontSize, langCode, fonts)) {
+            val labels = SidebarWidthLogic.labelsToMeasure(MENU_LABELS + "Handy-Suche", langCode) { Lang.tr(it) }
+            val px = labels.maxOf { textMeasurer.measure(it, labelStyle, maxLines = 1).size.width }
+            with(density) { px.toDp().value }
+        }
+    }
+    LaunchedEffect(tab) { HeaderFocus.mark.areaShown(tab) }   // T-590
+    LaunchedEffect(longestLabelDp, Design.k) {
+        SidebarPrefs.updateOpenW(SidebarWidthLogic.openWidthDp(longestLabelDp, Design.k).dp)
+    }
+    val ctx = LocalContext.current
+    val touch = isTouch()
+    // T-275e: Discover has its own gate on top of menu_hidden (on: shown; off: hidden, or dimmed with "Off" by the user's
+    // choice). Read again when a Discover switch changes, the profile changes or another area opens (e.g. after a key was added).
+    val discover = remember(DiscoverGate.version, Profiles.active, tab) { discoverEntry(ctx) }
+    // T-476: Downloads is shown like every other entry (before: only once a download existed). Asking the store still starts
+    // the download engine after the first frame (T-095), so queued downloads go on after a restart of the app.
+    LaunchedEffect(Unit) { DownloadStore.hasAny(ctx) }
+    // T-276f: the Anime entry only while its hub is switched on (per profile)
+    val animeHub = remember(SmartCatSettings.version, Profiles.active, tab) { SmartCatSettings.settings(ctx).animeHub(MetaRepo.enabled()) }
+    // T-276g: the same for the Kids entry
+    val kidsHub = remember(SmartCatSettings.version, Profiles.active, tab) { SmartCatSettings.settings(ctx).kidsHub(MetaRepo.enabled()) }
+    val visible = AnimeHubLogic.gate(
+        AnimeHubLogic.gate(DiscoverMenuLogic.gate(MenuLogic.visible(AppSettings.menuOrder, AppSettings.menuHidden), discover), animeHub), kidsHub, MenuLogic.KIDS
+    )
+    // T-394: nothing opens the bar on touch, so its entries carry their names below the icons
+    val railStyle = TextStyle(fontSize = spx(RAIL_TEXT), fontWeight = FontWeight.Bold)
+    val railPx = remember(textMeasurer, density, Design.k, Design.minSp, langCode, visible, touch) {
+        // The longest single word: a longer name takes a second line instead of widening the bar
+        if (!touch) 0f else with(density) { visible.flatMap { TouchLayoutLogic.words(Lang.tr(MENU_LABELS[it])) }.maxOfOrNull { textMeasurer.measure(it, railStyle, maxLines = 1).size.width }?.toDp()?.value ?: 0f } / Design.k
+    }
+    LaunchedEffect(railPx, touch) { SidebarPrefs.updateRail(TouchLayoutLogic.railWidth(railPx, touch)) }
+    val dimmedId = if (discover == DiscoverMenuLogic.Entry.DIMMED) MenuLogic.DISCOVER else -1
     val activeVisible = tab in visible
     // Entry that receives the "active" focus requester: the active tab, or the first entry when the active tab is hidden
     // (Search is hidden by default); without it Back from the search results had no sidebar item to go to (T-013)
@@ -199,6 +329,7 @@ fun Sidebar(tab: Int, onTab: (Int) -> Unit, modifier: Modifier, activeFocus: Foc
     val onPick: (Int) -> Unit = { id ->
         AppNav.focusTab = id
         HeaderFocus.returnTo = null
+        SidebarReturn.memory.reset()   // T-228: a new screen or tab has nothing to go back to
         onTab(id)
         scope.launch {
             delay(200)
@@ -218,119 +349,178 @@ fun Sidebar(tab: Int, onTab: (Int) -> Unit, modifier: Modifier, activeFocus: Foc
     }
     val group = Modifier
         .focusProperties { enterTo { if (activeVisible) activeFocus else FocusRequester.Default } }
-        // Back to the last selected element in the content (not to the element next to the menu entry)
+        // Back to the last selected element in the content (not to the element next to the menu entry).
+        // T-228 (A6): first the element the cursor came from (lists, grids, rows, settings pages: SidebarReturn), then the
+        // element remembered by trackFocus(), then the screen's content target; else the key goes on to the default search.
         .onPreviewKeyEvent { ev ->
             if (ev.type == KeyEventType.KeyDown && ev.key == outKey) {
-                ContentMemory.restore() || runCatching { ContentFocus.req.requestFocus() }.getOrDefault(false)
+                SidebarReturnLogic.firstThatWorks(
+                    listOf({ SidebarReturn.restore() }, { ContentMemory.restore() }, { runCatching { ContentFocus.req.requestFocus() }.getOrDefault(false) }),
+                    cursorLeftSidebar = { !focusIn }
+                )
             } else false
         }
         .focusGroup()
-        .onFocusChanged { focusIn = it.hasFocus; onFocusIn(it.hasFocus) }
+        .onFocusChanged {
+            if (it.hasFocus && !focusIn) SidebarReturn.memory.sidebarEntered(Calm.keyCount)
+            focusIn = it.hasFocus; onFocusIn(it.hasFocus)
+        }
 
     if (pos == SidebarPrefs.TOP) {
         // Bar at the top: icons with text side by side
         Row(
             modifier.fillMaxWidth().height(TopBarH).background(SidebarBg)
-                .drawBehind { drawLine(Color(0x1AFFFFFF), Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f) }
+                .drawBehind { drawLine(DS.Hairline, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f) }
                 .then(group)
                 // Many menu entries: the bar can be shifted sideways (the selected entry moves into view)
                 .horizontalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(horizontal = dpx(28)),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(dpx(8))
+            horizontalArrangement = Arrangement.spacedBy(dpx(8), Alignment.CenterHorizontally)   // T-476: centred
         ) {
-            Box(Modifier.size(dpx(40)), contentAlignment = Alignment.Center) { BrandMark(Modifier.fillMaxSize()) }
-            Spacer(Modifier.width(dpx(18)))
             visible.forEach { id ->
-                SideItem(id, MENU_LABELS[id], id == tab, true, if (id == anchorId) Modifier.focusRequester(activeFocus) else Modifier, horizontal = true) { onPick(id) }
+                SideItem(id, MENU_LABELS[id], id == tab, true, Modifier.studioMark(ViewLive.demo == StudioLogic.Demo.MENU && ViewLive.spot.menuId == id).then(if (id == anchorId) Modifier.focusRequester(activeFocus) else Modifier), horizontal = true, dimmed = id == dimmedId) { onPick(id) }
             }
-            PhoneSearchItem(true, Modifier, horizontal = true)
+            if (!touch) PhoneSearchItem(true, Modifier, horizontal = true)   // T-224d: no phone-search entry on touch (H2)
         }
         return
     }
 
+    val rail = touch && !expanded
     val right = pos == SidebarPrefs.RIGHT
+    // T-353: the physical side (Arabic and Hebrew mirror the layout, so the bar at the start edge is on the right)
+    val physRight = SidebarWidthLogic.sideOnRight(right, SidebarWidthLogic.isRtl(Lang.code()))
     val w by animateDpAsState(if (expanded) DS.SidebarOpenW else DS.SidebarCollapsedW, if (Look.motion == 0) snap() else tween(220), label = "sideW")
-    Box(modifier.fillMaxHeight()) {
+    BoxWithConstraints(modifier.fillMaxHeight()) {
+        // T-334: on TV all entries must fit without scrolling: smaller item height and gap when the column is too short
+        val fit = if (touch) SidebarFitLogic.STEPS.first() else SidebarFitLogic.choose(maxHeight.value / Design.k, visible.size)
         // Expanded (only with "icons only"): darken the content behind so the texts are well readable
-        if (focusIn && !SidebarPrefs.labels) Box(
+        // Not on a weak device: the bar itself is opaque, the texts read well without it
+        if (opened && !SidebarPrefs.labels && !DevicePerf.reduceVisuals) Box(
             Modifier.width(w + dpx(260)).fillMaxHeight().align(if (right) Alignment.CenterEnd else Alignment.CenterStart)
                 .background(
-                    if (right) Brush.horizontalGradient(0f to Color.Transparent, 0.45f to Color(0xB3000000), 1f to Color(0xF2000000))
-                    else Brush.horizontalGradient(0f to Color(0xF2000000), 0.55f to Color(0xB3000000), 1f to Color.Transparent)
+                    if (physRight) Brush.horizontalGradient(0f to Color.Transparent, 0.45f to Color.Black.copy(alpha = 0.7f), 1f to Color.Black.copy(alpha = 0.95f))
+                    else Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.95f), 0.55f to Color.Black.copy(alpha = 0.7f), 1f to Color.Transparent)
                 )
         )
         Column(
             Modifier.width(w).fillMaxHeight().align(if (right) Alignment.CenterEnd else Alignment.CenterStart)
                 .background(SidebarBg)
                 .drawBehind {
-                    val x = if (right) 0f else size.width - 1f
-                    drawLine(Color(0x1AFFFFFF), Offset(x, 0f), Offset(x, size.height), 1f)
+                    val x = if (physRight) 0f else size.width - 1f
+                    drawLine(DS.Hairline, Offset(x, 0f), Offset(x, size.height), 1f)
                 }
                 .then(group)
-                .padding(start = dpx(16), end = dpx(16), top = dpx(22))
+                .padding(horizontal = dpx(if (rail) TouchLayoutLogic.RAIL_SIDE else SidebarWidthLogic.BAR_PAD), vertical = 0.dp)
+                // T-476: the group of entries sits in the middle of the screen, on TV with the phone search below it
+                .padding(top = dpx(if (touch) SidebarFitLogic.HEADER else SidebarFitLogic.topSpace(this@BoxWithConstraints.maxHeight.value / Design.k, visible.size, fit)))
         ) {
-            Box(Modifier.padding(start = dpx(6)).size(dpx(48)), contentAlignment = Alignment.Center) { BrandMark(Modifier.fillMaxSize()) }
-            Spacer(Modifier.height(dpx(34)))
-            Column(verticalArrangement = Arrangement.spacedBy(dpx(10))) {
+            // T-224d (H2): on touch the entries scroll (all of them are about 830 design px, a phone has about 750) and the
+            // phone-search entry is left out; TV keeps the fixed column with the entry at the very bottom
+            Column(
+                // T-476: scrolls only when even the smallest step does not fit, so no entry can fall off the screen
+                Modifier.weight(1f).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(dpx(fit.gap), Alignment.CenterVertically)
+            ) {
                 visible.forEach { id ->
-                    SideItem(id, MENU_LABELS[id], id == tab, expanded, if (id == anchorId) Modifier.focusRequester(activeFocus) else Modifier) { onPick(id) }
+                    SideItem(id, MENU_LABELS[id], id == tab, expanded, Modifier.studioMark(ViewLive.demo == StudioLogic.Demo.MENU && ViewLive.spot.menuId == id).then(if (id == anchorId) Modifier.focusRequester(activeFocus) else Modifier), dimmed = id == dimmedId, itemH = fit.itemH, rail = rail) { onPick(id) }
                 }
             }
-            // At the very bottom: phone search (QR code), so you can type on the phone instead of with the remote
-            Spacer(Modifier.weight(1f))
-            PhoneSearchItem(expanded, Modifier.padding(bottom = dpx(22)))
+            if (touch) Spacer(Modifier.height(dpx(SidebarFitLogic.HEADER)))
+            else {
+                // At the very bottom: phone search (QR code), so you can type on the phone instead of with the remote
+                PhoneSearchItem(expanded, Modifier.padding(bottom = dpx(SidebarFitLogic.FOOTER_PAD)), itemH = fit.itemH)
+            }
         }
     }
 }
+
+/** What the width of the sidebar's labels depends on. [fonts] is a new object when the system's font setting changes. */
+private data class LabelKey(val density: Float, val fontScale: Float, val size: TextUnit, val lang: String, val fonts: FontFamily.Resolver)
+private val longestLabel = LastValueLogic<LabelKey, Float>()
+
+/** T-394: design size of the names below the icons on touch; the smallest text size of the device applies ([Design.minSp]). */
+private const val RAIL_TEXT = 20f
 
 /** "Phone search" button: opens the card with the QR code (see [RemoteOverlay]). */
 @Composable
-private fun PhoneSearchItem(expanded: Boolean, modifier: Modifier, horizontal: Boolean = false) {
+private fun PhoneSearchItem(expanded: Boolean, modifier: Modifier, horizontal: Boolean = false, itemH: Float = 56f) {
     var f by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(dpx(12))
-    val ink = if (f) DS.FocusInk else if (RemoteHub.active) Accent1 else SidebarInk
-    Row(
-        (if (horizontal) modifier.height(dpx(48)) else modifier.fillMaxWidth().height(dpx(56))).clip(shape)
-            .background(if (f) SolidColor(DS.FocusFill) else SolidColor(Color.Transparent))
-            .onFocusChanged { f = it.isFocused }
-            .clickable { RemoteUi.show = true }
-            .padding(start = dpx(17), end = if (horizontal) dpx(17) else 0.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        AppIcon(AIcon.Phone, ink, size = dpx(26))
-        if (expanded) {
-            Spacer(Modifier.width(dpx(18)))
-            Text("Handy-Suche", color = if (f) DS.FocusInk else Color.White, fontSize = spx(19),
-                fontWeight = if (f) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+    val shape = RoundedCornerShape(DS.RadiusField)
+    val focus = focusColors()
+    val ink = if (f) focus.text else if (RemoteHub.active) AccentMark else SidebarInk
+    FocusInkScope(f) {
+        Row(
+            // T-224a: 48 real dp on touch (touchHeight is the design height on TV)
+            (if (horizontal) modifier.height(touchHeight(dpx(48))) else modifier.fillMaxWidth().height(touchHeight(dpx(itemH)))).clip(shape)
+                .background(focusFill(f)).focusOutline(f, shape)
+                .onFocusChanged { f = it.isFocused }
+                .clickable { RemoteUi.show = true }
+                .padding(start = dpx(if (horizontal) 17f else SidebarWidthLogic.ITEM_PAD), end = if (horizontal) dpx(17) else 0.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppIcon(AIcon.Phone, ink, size = dpx(26))
+            if (expanded) {
+                Spacer(Modifier.width(dpx(18)))
+                Text("Handy-Suche", color = if (f) focus.text else Color.White, fontSize = spx(19),
+                    fontWeight = if (f) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            }
         }
     }
 }
 
 @Composable
-private fun SideItem(id: Int, label: String, active: Boolean, expanded: Boolean, modifier: Modifier, horizontal: Boolean = false, onClick: () -> Unit) {
+private fun SideItem(id: Int, label: String, active: Boolean, expanded: Boolean, modifier: Modifier, horizontal: Boolean = false, dimmed: Boolean = false, itemH: Float = 56f, rail: Boolean = false, onClick: () -> Unit) {
     var fRaw by remember { mutableStateOf(false) }
     val f = fRaw && !ViewLive.active
-    val shape = RoundedCornerShape(dpx(12))
+    val shape = RoundedCornerShape(DS.RadiusField)
     // Active: icon in the design color on a tinted surface. Focus: white surface, dark text (clearly "selected").
-    val ink = if (f) DS.FocusInk else if (active) Accent1 else SidebarInk
-    Row(
-        (if (horizontal) modifier.height(dpx(48)) else modifier.fillMaxWidth().height(dpx(56))).clip(shape)
-            .background(
-                if (f) SolidColor(DS.FocusFill)
-                else if (active) SolidColor(Accent1.copy(alpha = .16f))
-                else SolidColor(Color.Transparent)
-            )
-            .onFocusChanged { fRaw = it.isFocused }
-            .clickable(onClick = onClick)
-            .padding(start = dpx(17), end = if (horizontal) dpx(17) else 0.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        MenuIcon(id, ink, Modifier.size(dpx(26)))
-        if (expanded) {
-            Spacer(Modifier.width(dpx(18)))
-            Text(label, color = if (f) DS.FocusInk else Color.White, fontSize = spx(19),
-                fontWeight = if (active || f) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+    // T-275e: a dimmed entry (Discover off, shown by the user's choice) keeps the focus look; at rest it is faint, with "Off"
+    val focus = focusColors()
+    val ink = if (f) focus.text else if (active) AccentMark else if (dimmed) Tok.TextLow.copy(alpha = .6f) else SidebarInk
+    if (rail) {
+        FocusInkScope(f) {
+            Column(
+                modifier.fillMaxWidth().clip(shape).background(focusFill(f, if (active) AccentMark.copy(alpha = .16f) else Color.Transparent)).focusOutline(f, shape)
+                    .onFocusChanged { fRaw = it.isFocused }
+                    .clickable(onClick = onClick)
+                    .heightIn(min = touchMin()).padding(vertical = dpx(4)),
+                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                MenuIcon(id, ink, Modifier.size(maxOf(dpx(26), touchDp(20))))
+                Spacer(Modifier.height(dpx(3)))
+                Text(label, color = if (active) AccentMark else if (dimmed) Tok.TextLow else Tok.TextMid, fontSize = spx(RAIL_TEXT),
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+        }
+        return
+    }
+    FocusInkScope(f) {
+        Row(
+            // T-224a: 48 real dp on touch (touchHeight is the design height on TV)
+            (if (horizontal) modifier.height(touchHeight(dpx(48))) else modifier.fillMaxWidth().height(touchHeight(dpx(itemH)))).clip(shape)
+                .background(
+                    focusFill(f, if (active) AccentMark.copy(alpha = .16f) else Color.Transparent)
+                )
+                .focusOutline(f, shape)
+                .onFocusChanged { fRaw = it.isFocused }
+                // T-285g: the closed bar shows only the icon; screen readers still read the entry's name
+                .then(if (expanded) Modifier else Modifier.semantics { contentDescription = Lang.tr(label) })
+                .clickable(onClick = onClick)
+                .padding(start = dpx(if (horizontal) 17f else SidebarWidthLogic.ITEM_PAD), end = if (horizontal) dpx(17) else 0.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MenuIcon(id, ink, Modifier.size(dpx(26)))
+            if (expanded) {
+                Spacer(Modifier.width(dpx(18)))
+                Text(label, color = if (f) focus.text else if (dimmed) Tok.TextLow else Color.White, fontSize = spx(19),
+                    fontWeight = if (active || f) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                if (dimmed) {
+                    Spacer(Modifier.width(dpx(10)))
+                    Text(DiscoverMenuLogic.OFF_MARK, color = if (f) focus.text else Tok.TextLow, fontSize = spx(15), maxLines = 1)
+                }
+            }
         }
     }
 }

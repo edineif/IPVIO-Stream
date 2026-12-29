@@ -1,6 +1,8 @@
 package com.ipvio.stream
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -27,6 +29,8 @@ import java.text.NumberFormat
 
 /** Width of the display so headers can leave room on the right. */
 val MetaBadgeWidth = 250.dp
+/** T-217: distance of the card to the right screen edge (placed in MainActivity); the home header keeps room for it. */
+val MetaBadgeEnd = 22.dp
 
 /**
  * Subtle progress indicator at the top right while genres and countries are detected in the background.
@@ -34,12 +38,12 @@ val MetaBadgeWidth = 250.dp
  */
 @Composable
 fun MetaBadge(modifier: Modifier = Modifier) {
-    AnimatedVisibility(Classifier.running && Classifier.total > 0, modifier, enter = fadeIn(tween(400)), exit = fadeOut(tween(600))) {
+    AnimatedVisibility(Classifier.running && Classifier.total > 0, modifier, enter = if (Look.motion == 0) EnterTransition.None else fadeIn(tween(400)), exit = if (Look.motion == 0) ExitTransition.None else fadeOut(tween(600))) {
         val total = Classifier.total.coerceAtLeast(1)
         val done = Classifier.progress.coerceIn(0, total)
-        val frac by animateFloatAsState(done.toFloat() / total, tween(500), label = "meta")
+        val frac by animateFloatAsState(done.toFloat() / total, tween(if (Look.motion == 0) 0 else 500), label = "meta")
         val nf = NumberFormat.getIntegerInstance()
-        val a1 = Accent1
+        val a1 = AccentMark   // T-215: progress mark on a dark surface
         val shape = RoundedCornerShape(DS.RadiusM)
         Row(
             Modifier.width(MetaBadgeWidth).clip(shape)
@@ -57,11 +61,11 @@ fun MetaBadge(modifier: Modifier = Modifier) {
                 drawArc(a1, -90f, 360f * frac, false, tl, sz, style = Stroke(w, cap = StrokeCap.Round))
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    if (Classifier.phase == "Länder") "Länder werden ergänzt" else "Genres werden erkannt",
-                    color = Color.White.copy(alpha = 0.92f), fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1
+                // T-233: genres and countries in one step, no separate countries phase
+                Text("Genres werden erkannt",
+                    color = Color.White.copy(alpha = 0.92f), fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1
                 )
-                Text(nf.format(done) + " / " + nf.format(total) + " · " + (frac * 100).toInt() + " %", color = Muted, fontSize = 13.sp, maxLines = 1)
+                Text(nf.format(done) + " / " + nf.format(total) + " · " + (frac * 100).toInt() + " %", color = Muted, fontSize = 15.sp, maxLines = 1)
             }
         }
     }

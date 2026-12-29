@@ -25,24 +25,54 @@ object LiveGenre {
     fun matches(g: Genre, i: Item): Boolean =
         if (g.re == null) SportLogic.isSportChannel(i) else g.re.containsMatchIn(i.group) || g.re.containsMatchIn(i.title)
 
-    /** Channels per genre; empty genres are missing. */
+    /**
+     * Channels per genre; empty genres are missing. A pattern pass over every channel: T-277 (ANR with 56,632 channels) it
+     * runs only in the background; while composing, read [cached]. One pass per list at a time (a second caller for the same
+     * list waits and gets the stored result); the cache itself is locked only for the look-up and the store, so [cached] on
+     * the UI thread never waits for a running pass.
+     */
     fun split(live: List<Item>): LinkedHashMap<String, List<Item>> {
-        // The same list is asked again and again (every recomposition, every tab): remember the last result
-        synchronized(this) { last.firstOrNull { it.first === live }?.let { return it.second } }
-        val r = compute(live)
-        // Three results: a filtered source in Live TV no longer evicts the prepared result of all channels
-        synchronized(this) { last.add(0, live to r); while (last.size > 3) last.removeAt(last.size - 1) }
-        return r
+        // The same list is asked again and again (every visit, every tab): remember the last results
+        cached(live)?.let { return it }
+        synchronized(computeLock) {
+            cached(live)?.let { return it }
+            val r = compute(live)
+            // Three results: a filtered source in Live TV no longer evicts the prepared result of all channels
+            last.put(live, r)
+            return r
+        }
     }
 
-    private val last = ArrayList<Pair<List<Item>, LinkedHashMap<String, List<Item>>>>()
+    /** The stored result for this list object, or null. Never runs the pass: safe while composing (T-277). */
+    fun cached(live: List<Item>): LinkedHashMap<String, List<Item>>? =
+        last.get(live)
 
+    private val computeLock = Any()
+    private val last = ListResults<Item, LinkedHashMap<String, List<Item>>>(max = 3)
+
+    /** T-569: frees the results of earlier lists ([ScreenCaches]); those of the list in use stay. */
+    internal val kept: ListResults<Item, *> get() = last
+
+    /** [matches] on a category or channel name alone ([g] without a pattern is the sports genre). */
+    private fun matchesName(g: Genre, name: String): Boolean = g.re?.containsMatchIn(name) ?: SportLogic.isSportName(name)
+
+    /**
+     * T-516: one pass over the channels for all genres; the category is matched once per category, the title only for the
+     * genres the category does not already give. Same genres and order as [matches] per genre.
+     */
     private fun compute(live: List<Item>): LinkedHashMap<String, List<Item>> {
-        val out = LinkedHashMap<String, List<Item>>()
-        for (g in ALL) {
-            val l = live.filter { matches(g, it) }
-            if (l.isNotEmpty()) out[g.key] = l
+        val found = List(ALL.size) { ArrayList<Item>() }
+        val byGroup = HashMap<String, BooleanArray>()
+        for (i in live) {
+            val group = byGroup.getOrPut(i.group) { BooleanArray(ALL.size) { matchesName(ALL[it], i.group) } }
+            for (n in ALL.indices) {
+                val g = ALL[n]
+                if (g.re == null && i.kind != Kind.LIVE) continue   // sport: channels only
+                if (group[n] || matchesName(g, i.title)) found[n].add(i)
+            }
         }
+        val out = LinkedHashMap<String, List<Item>>()
+        for (n in ALL.indices) if (found[n].isNotEmpty()) out[ALL[n].key] = found[n]
         return out
     }
 }
