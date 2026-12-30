@@ -1,5 +1,7 @@
 package com.ipvio.stream
 
+import android.net.Uri
+import android.content.Intent
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
@@ -89,5 +91,16 @@ internal fun HelpPage(ctx: Context) {
             Text(HelpLinkLogic.SITE_SHORT, color = Accent2, fontSize = 20.sp, fontWeight = FontWeight.Bold, raw = true)
         }
         Hint(HELP_PRIVACY)
+    }
+}
+
+/** Opens a fixed https link of the app in the browser. */
+internal fun openWebLink(ctx: Context, url: String) {
+    val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    if (ctx !is android.app.Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        ctx.startActivity(i)
+    } catch (e: Exception) {
+        AppToast.show(ctx, Lang.tr("Keine App zum Öffnen des Links gefunden"), true)
     }
 }
