@@ -1938,28 +1938,28 @@ private fun ApiKeysPage(ctx: Context) {
     var omdb by remember { mutableStateOf(Config.ownOmdb(ctx)) }
     var tmdbStatus by remember { mutableStateOf("") }
     var omdbStatus by remember { mutableStateOf("") }
-    var osKey by remember { mutableStateOf(Config.OS_KEY) }
-    var sdKey by remember { mutableStateOf(Config.SD_KEY) }
+    var osKey by remember { mutableStateOf(Config.ownOs(ctx)) }
+    var sdKey by remember { mutableStateOf(Config.ownSd(ctx)) }
     var osStatus by remember { mutableStateOf("") }
     var sdStatus by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     // T-211: MDBList key, own file and own buttons (never part of "ipvio_keys", the phone page or the backup)
     MdbListApi.init(ctx)
-    var mdbKey by remember { mutableStateOf(MdbListApi.currentKey(ctx)) }   // T-503: the stored key is shown like the others
+    var mdbKey by remember { mutableStateOf(MdbListApi.ownKey(ctx)) }   // T-503: the stored key is shown like the others
     var mdbStatus by remember { mutableStateOf("") }
     // T-492: which services have a stored key of their own (re-read after saving, deleting and keys from the phone)
     var rev by remember { mutableIntStateOf(0) }
-    val stored = remember(rev) { ApiKeyLogic.withKey(mapOf(ApiKeyLogic.TMDB to Config.ownTmdb(ctx), ApiKeyLogic.OMDB to Config.ownOmdb(ctx), ApiKeyLogic.OS to Config.OS_KEY, ApiKeyLogic.SD to Config.SD_KEY)) }
+    val stored = remember(rev) { ApiKeyLogic.withKey(mapOf(ApiKeyLogic.TMDB to Config.ownTmdb(ctx), ApiKeyLogic.OMDB to Config.ownOmdb(ctx), ApiKeyLogic.OS to Config.ownOs(ctx), ApiKeyLogic.SD to Config.ownSd(ctx))) }
     var askDelete by remember { mutableStateOf<String?>(null) }
     val fieldFocus = remember { ApiKeyLogic.SERVICES.associateWith { FocusRequester() } }
     fun ask(service: String): (() -> Unit)? =
-        if (if (service == ApiKeyLogic.MDB) MdbListApi.hasKey else service in stored) ({ if (!busy) askDelete = service }) else null
+        if (if (service == ApiKeyLogic.MDB) MdbListApi.ownKey(ctx).isNotEmpty() else service in stored) ({ if (!busy) askDelete = service }) else null
     fun delete(service: String) {
         when (service) {
             ApiKeyLogic.TMDB -> { Config.save(ctx, "", Config.ownOmdb(ctx)); tmdb = ""; tmdbStatus = "" }
             ApiKeyLogic.OMDB -> { Config.save(ctx, Config.ownTmdb(ctx), ""); omdb = ""; omdbStatus = "" }
-            ApiKeyLogic.OS -> { Config.saveSubs(ctx, "", Config.SD_KEY); osKey = ""; osStatus = "" }
-            ApiKeyLogic.SD -> { Config.saveSubs(ctx, Config.OS_KEY, ""); sdKey = ""; sdStatus = "" }
+            ApiKeyLogic.OS -> { Config.saveSubs(ctx, "", Config.ownSd(ctx)); osKey = ""; osStatus = "" }
+            ApiKeyLogic.SD -> { Config.saveSubs(ctx, Config.ownOs(ctx), ""); sdKey = ""; sdStatus = "" }
             ApiKeyLogic.MDB -> { MdbListApi.clearKey(ctx); mdbKey = ""; mdbStatus = "" }
         }
         rev++
@@ -1971,8 +1971,8 @@ private fun ApiKeysPage(ctx: Context) {
         val got = RemoteHub.keysIn
         if ("tmdb" in got) { tmdb = Config.ownTmdb(ctx); tmdbStatus = "" }
         if ("omdb" in got) { omdb = Config.ownOmdb(ctx); omdbStatus = "" }
-        if ("os" in got) { osKey = Config.OS_KEY; osStatus = "" }
-        if ("sd" in got) { sdKey = Config.SD_KEY; sdStatus = "" }
+        if ("os" in got) { osKey = Config.ownOs(ctx); osStatus = "" }
+        if ("sd" in got) { sdKey = Config.ownSd(ctx); sdStatus = "" }
         got["mdb"]?.let { mdbKey = it; mdbStatus = "" }   // stored on its own thread
         rev++
     }
@@ -1986,10 +1986,10 @@ private fun ApiKeysPage(ctx: Context) {
         got["os"]?.let { osKey = it; osStatus = "" }
         got["sd"]?.let { sdKey = it; sdStatus = "" }
         // T-354: the MDBList key from the phone is stored at once (its own store)
-        got["mdb"]?.let { if (MdbListApi.saveKey(ctx, it)) { mdbKey = MdbListApi.currentKey(ctx); mdbStatus = "" } }
+        got["mdb"]?.let { if (MdbListApi.saveKey(ctx, it)) { mdbKey = MdbListApi.ownKey(ctx); mdbStatus = "" } }
         Config.save(ctx, tmdb, omdb)
         Config.saveSubs(ctx, osKey, sdKey)
-        tmdb = Config.ownTmdb(ctx); omdb = Config.ownOmdb(ctx); osKey = Config.OS_KEY; sdKey = Config.SD_KEY
+        tmdb = Config.ownTmdb(ctx); omdb = Config.ownOmdb(ctx); osKey = Config.ownOs(ctx); sdKey = Config.ownSd(ctx)
         rev++
     }
 
@@ -2052,13 +2052,13 @@ private fun ApiKeysPage(ctx: Context) {
                 busy = true
                 Config.save(ctx, tmdb, omdb)
                 Config.saveSubs(ctx, osKey, sdKey)
-                tmdb = Config.ownTmdb(ctx); omdb = Config.ownOmdb(ctx); osKey = Config.OS_KEY; sdKey = Config.SD_KEY
+                tmdb = Config.ownTmdb(ctx); omdb = Config.ownOmdb(ctx); osKey = Config.ownOs(ctx); sdKey = Config.ownSd(ctx)
                 // T-354: a typed MDBList key is saved here too; an empty field keeps the stored key
                 val mdbTyped = MdbListLogic.cleanKey(mdbKey)
                 // T-503: the field holds the stored key, which is only written again when it was changed
-                val mdbSaved = !ApiKeyLogic.isNewKey(mdbTyped, MdbListApi.currentKey(ctx)) || MdbListApi.saveKey(ctx, mdbTyped)
+                val mdbSaved = !ApiKeyLogic.isNewKey(mdbTyped, MdbListApi.ownKey(ctx)) || MdbListApi.saveKey(ctx, mdbTyped)
                 if (!mdbSaved) mdbStatus = "Dieses Gerät kann den Schlüssel nicht sicher speichern. Er wurde nicht gespeichert."
-                if (mdbSaved) mdbKey = MdbListApi.currentKey(ctx)
+                if (mdbSaved) mdbKey = MdbListApi.ownKey(ctx)
                 rev++
                 scope.launch {
                     tmdbStatus = if (tmdb.isEmpty()) "" else KeyCheck.tmdb(tmdb) ?: "Schlüssel gültig"

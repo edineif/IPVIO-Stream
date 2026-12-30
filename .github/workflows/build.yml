@@ -21,6 +21,12 @@ jobs:
 
       
       - name: Build debug APK
+        env:
+          TMDB_KEY: ${{ secrets.TMDB_KEY }}
+          OMDB_KEY: ${{ secrets.OMDB_KEY }}
+          OS_KEY: ${{ secrets.OS_KEY }}
+          SUBDL_KEY: ${{ secrets.SUBDL_KEY }}
+          MDBLIST_KEY: ${{ secrets.MDBLIST_KEY }}
         run: ./gradlew --no-daemon assembleDebug
       - uses: actions/upload-artifact@v4
         with:

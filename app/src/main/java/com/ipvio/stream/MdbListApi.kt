@@ -36,18 +36,24 @@ object MdbListApi {
     @Volatile private var pausedUntil = 0L
     private val mem = ConcurrentHashMap<String, MdbListLogic.CacheEntry>()
 
+    private val builtIn: String get() = MdbListLogic.cleanKey(BuildConfig.MDBLIST_KEY)
+
+    /** The key the viewer entered ("" = none); the built-in key is never shown. */
+    internal fun ownKey(c: Context): String =
+        if (prefs(c).getString(KEY, null).isNullOrEmpty()) "" else loadKey(c)
+
     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Reads only whether a key exists (no decryption). Cheap after the first call. */
     fun init(c: Context) {
         if (inited) return
         inited = true
-        hasKey = !prefs(c).getString(KEY, null).isNullOrEmpty()
+        hasKey = !prefs(c).getString(KEY, null).isNullOrEmpty() || builtIn.isNotEmpty()
     }
 
     private fun loadKey(c: Context): String {
         key?.let { return it }
-        val enc = prefs(c).getString(KEY, null) ?: return ""
+        val enc = prefs(c).getString(KEY, null) ?: return builtIn
         val k = MdbListLogic.cleanKey(Secrets.decrypt(enc).orEmpty())
         key = k
         return k
@@ -70,7 +76,7 @@ object MdbListApi {
     /** Removes the key and the cached ratings. Does not touch the TMDB or OMDb keys. T-211: also removes the MDBList lists. */
     fun clearKey(c: Context) {
         prefs(c).edit().remove(KEY).commit()
-        key = null; hasKey = false; inited = true; pausedUntil = 0L
+        key = null; hasKey = builtIn.isNotEmpty(); inited = true; pausedUntil = 0L
         clearCache(c)
         MdbListLists.clearAll(c)
     }

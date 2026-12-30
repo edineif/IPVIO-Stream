@@ -44,6 +44,9 @@ android {
 
         buildConfigField("String", "TMDB_KEY", "\"${secret("TMDB_KEY")}\"")
         buildConfigField("String", "OMDB_KEY", "\"${secret("OMDB_KEY")}\"")
+        buildConfigField("String", "OS_KEY", "\"${secretId("OS_KEY")}\"")
+        buildConfigField("String", "SUBDL_KEY", "\"${secretId("SUBDL_KEY")}\"")
+        buildConfigField("String", "MDBLIST_KEY", "\"${secretId("MDBLIST_KEY")}\"")
         buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${secretId("GOOGLE_CLIENT_ID")}\"")
         buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"${secretId("GOOGLE_CLIENT_SECRET")}\"")
         // Trakt API application (T-031, PKCE: no client secret is issued): empty until set in secrets.properties or as an environment variable

@@ -56,21 +56,29 @@ object Config {
     }
 
     /** Keys for the online subtitle search (see [SubSearch]); empty = that service is not asked. */
-    @Volatile var OS_KEY: String = ""
+    @Volatile var OS_KEY: String = SubSearchLogic.cleanKey(BuildConfig.OS_KEY)
         private set
-    @Volatile var SD_KEY: String = ""
+    @Volatile var SD_KEY: String = SubSearchLogic.cleanKey(BuildConfig.SUBDL_KEY)
         private set
+
+    /** Entered key (for the input field); built-in keys are not shown. */
+    fun ownOs(c: Context): String = SubSearchLogic.cleanKey(prefs(c).getString("opensubtitles", "").orEmpty())
+    fun ownSd(c: Context): String = SubSearchLogic.cleanKey(prefs(c).getString("subdl", "").orEmpty())
+
+    private fun useSubs(os: String, sd: String) {
+        OS_KEY = os.ifEmpty { SubSearchLogic.cleanKey(BuildConfig.OS_KEY) }
+        SD_KEY = sd.ifEmpty { SubSearchLogic.cleanKey(BuildConfig.SUBDL_KEY) }
+    }
 
     @Synchronized
     fun initSubs(c: Context) {
-        val p = prefs(c)
-        OS_KEY = SubSearchLogic.cleanKey(p.getString("opensubtitles", "").orEmpty())
-        SD_KEY = SubSearchLogic.cleanKey(p.getString("subdl", "").orEmpty())
+        useSubs(ownOs(c), ownSd(c))
     }
 
     fun saveSubs(c: Context, os: String, sd: String) {
-        OS_KEY = SubSearchLogic.cleanKey(os); SD_KEY = SubSearchLogic.cleanKey(sd)
-        prefs(c).edit().putString("opensubtitles", OS_KEY).putString("subdl", SD_KEY).apply()
+        val o = SubSearchLogic.cleanKey(os); val s = SubSearchLogic.cleanKey(sd)
+        prefs(c).edit().putString("opensubtitles", o).putString("subdl", s).apply()
+        useSubs(o, s)
     }
 
     /**
@@ -78,7 +86,7 @@ object Config {
      * sent change; the others keep their stored value. Call on the main thread.
      */
     fun savePhoneKeys(c: Context, got: Map<String, String>) {
-        val m = PhoneImportLogic.mergeKeys(mapOf("tmdb" to ownTmdb(c), "omdb" to ownOmdb(c), "os" to OS_KEY, "sd" to SD_KEY), got)
+        val m = PhoneImportLogic.mergeKeys(mapOf("tmdb" to ownTmdb(c), "omdb" to ownOmdb(c), "os" to ownOs(c), "sd" to ownSd(c)), got)
         save(c, m["tmdb"].orEmpty(), m["omdb"].orEmpty())
         saveSubs(c, m["os"].orEmpty(), m["sd"].orEmpty())
         // T-354: the MDBList key from the phone goes to its own store (encrypted, never in the keys above)
