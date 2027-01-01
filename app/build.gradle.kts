@@ -54,6 +54,15 @@ android {
     }
 
     signingConfigs {
+        // Fixed key of the test APK: without it every CI run signs with a new one and Android refuses the update
+        System.getenv("SIGNING_KEYSTORE")?.let { path ->
+            getByName("debug") {
+                storeFile = file(path)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         if (hasKeystore) create("release") {
             storeFile = rootProject.file(keystore.getProperty("storeFile"))
             storePassword = keystore.getProperty("storePassword")

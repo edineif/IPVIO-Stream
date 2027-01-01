@@ -20,6 +20,13 @@ jobs:
         run: chmod +x gradlew
 
       
+      - name: Restore signing key
+        env:
+          KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Secret SIGNING_KEY is missing"; exit 1; fi
+          printf '%s' "$KEY" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/signing.p12"
+          echo "SIGNING_KEYSTORE=$RUNNER_TEMP/signing.p12" >> "$GITHUB_ENV"
       - name: Build debug APK
         env:
           TMDB_KEY: ${{ secrets.TMDB_KEY }}
