@@ -70,7 +70,8 @@ internal fun ProfilePicture(pic: ProfilePicLogic.Pic, size: Dp, modifier: Modifi
 @Composable
 internal fun ProfilePictureDialog(title: String, letter: String, current: Int, onClose: () -> Unit, onPick: (Int) -> Unit) {
     val fr = remember { FocusRequester() }
-    PageWindow(onClose) { CompositionLocalProvider(LocalInWindow provides true) {
+    // A real window on touch too: drawn inside the scrolling settings list it would get an endless height and crash
+    AppDialog(onClose, dim = 0f) { CompositionLocalProvider(LocalInWindow provides true) {
         LaunchedEffect(Unit) { focusSoon(FocusSwapLogic.waitMs(600)) { runCatching { fr.requestFocus() }.getOrDefault(false) } }
         Box(Modifier.fillMaxSize().background(DS.Scrim).touchScrim(onClose), contentAlignment = Alignment.Center) {
             Column(
